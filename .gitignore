@@ -35,3 +35,6 @@ server/earthfast.FAST-BUILD-do-not-commit
 
 # facade-engine (fork addition): local secrets, e.g. MAPILLARY_TOKEN
 .env
+# facade-engine (fork addition): generated textures and previews are CC BY-SA, never in the repo
+tools/facade_engine/.cache_lib/
+/out/

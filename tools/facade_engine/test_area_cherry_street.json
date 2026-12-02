@@ -1,0 +1,20 @@
+{
+  "name": "tulsa_cherry_street",
+  "description": "Cherry Street (E 15th St between S Peoria Ave and S Utica Ave), Tulsa, OK. The Phase 1 test patch (the user's choice, 2026-12-02): 869 Mapillary images in 1 km2, 794 of them 2025 360-degree panoramas.",
+  "center": {
+    "lat": 36.1437,
+    "lon": -95.97
+  },
+  "center_source": "on E 15th St at the strip's middle, from the Mapillary image positions (no geocoding)",
+  "size_m": [
+    1000.0,
+    1000.0
+  ],
+  "bbox": [
+    -95.9755556,
+    36.1391939,
+    -95.9644444,
+    36.1482061
+  ],
+  "bbox_order": "minlon,minlat,maxlon,maxlat (WGS84)"
+}

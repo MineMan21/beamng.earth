@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Facade engine preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #c9d6df; font: 13px/1.4 system-ui, sans-serif; color: #1d2329; }
+  #c { display: block; width: 100%; height: 100%; }
+  #panel { position: absolute; top: 10px; left: 10px; max-width: 360px; background: rgba(255,255,255,.92);
+           border-radius: 8px; padding: 10px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); }
+  #panel h1 { font-size: 15px; margin: 0 0 6px; }
+  #panel table { border-collapse: collapse; width: 100%; }
+  #panel td { padding: 1px 4px; } #panel td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  label { display: block; margin-top: 4px; cursor: pointer; }
+  #pick { margin-top: 6px; font-size: 12px; color: #444; min-height: 1.4em; word-break: break-all; }
+  #credits { position: absolute; bottom: 6px; left: 10px; right: 10px; font-size: 11px; color: #222;
+             background: rgba(255,255,255,.75); padding: 3px 6px; border-radius: 4px; }
+  #credits a { color: #0b4f8a; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="panel">
+  <h1 id="title">Facade engine preview</h1>
+  <table id="stats"></table>
+  <label><input type="checkbox" id="flags" checked> Flag walls that fall back to the procedural look</label>
+  <div style="margin-left:18px;font-size:12px">
+    <span class="sw" style="background:#ff8c00"></span>no imagery in range
+    <span class="sw" style="background:#ff4040;margin-left:6px"></span>imagery, no usable view<br>
+    <span class="sw" style="background:#d933d9"></span>views too masked / occluded
+  </div>
+  <label><input type="checkbox" id="photos" checked> Photo facades</label>
+  <label><input type="checkbox" id="roofs" checked> Photo roofs (NAIP)</label>
+  <div id="pick">Click a textured wall to see its sources.</div>
+</div>
+<div id="credits"></div>
+<script type="importmap">{ "imports": { "three": "./lib/three.module.js", "three/addons/": "./lib/" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/OrbitControls.js';
+
+const S = await (await fetch('scene.json')).json();
+document.getElementById('title').textContent = 'Facade engine preview: ' + (S.area || '');
+const c = S.coverage || {};
+const rows = [
+  ['Buildings', c.buildings], ['… with imagery of a wall', c.buildings_with_imagery],
+  ['… mostly textured', c.buildings_mostly_textured], ['Walls (long enough)', c.walls_eligible],
+  ['Walls with imagery', c.walls_with_imagery], ['Walls textured', c.walls_textured],
+  ['Textured / covered', c.textured_share_of_covered != null ? Math.round(100 * c.textured_share_of_covered) + ' %' : ''],
+  ['Texture memory (BC1+mips)', c.texture_mb_bc1_with_mips != null ? c.texture_mb_bc1_with_mips + ' MB' : ''],
+];
+document.getElementById('stats').innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1] ?? ''}</td></tr>`).join('');
+document.getElementById('credits').innerHTML =
+  'Facades: street-level imagery © <a href="https://www.mapillary.com" target="_blank">Mapillary</a> contributors ' +
+  (S.credits.length ? '(' + S.credits.join(', ') + ') ' : '') +
+  '— <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank">CC BY-SA 4.0</a>, derived. ' +
+  'Roofs and ground: USDA NAIP (public domain). Buildings: Overture Maps / OpenStreetMap, planned by BeamNG.Earth.';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xc9d6df);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.5, 5000);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, canvas);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8170, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(-300, -400, 600); scene.add(sun);
+
+const loader = new THREE.TextureLoader();
+const tex = (name, srgb = true) => {
+  const t = loader.load('textures/' + name);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.flipY = false; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+};
+
+// procedural (fallback) geometry, vertex-coloured
+{
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(S.proc.p, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(S.proc.c, 3));
+  g.computeVertexNormals();
+  scene.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+}
+
+// ground
+if (S.ground) {
+  const G = S.ground, nx = G.nx, ny = G.ny;
+  const pos = [], uv = [], idx = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = G.x0 + i * G.cell, y = G.y0 + j * G.cell;
+    pos.push(x, y, G.z[j * nx + i] - 0.05);
+    if (G.t) uv.push((x - G.x0) / (G.x1 - G.x0), (G.y1 - y) / (G.y1 - G.y0));
+  }
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const a = j * nx + i, b = a + 1, d = a + nx, e = d + 1;
+    idx.push(a, b, e, a, e, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  if (G.t) g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals();
+  const m = G.t ? new THREE.MeshLambertMaterial({ map: tex(G.t) }) : new THREE.MeshLambertMaterial({ color: 0x9a9a8a });
+  scene.add(new THREE.Mesh(g, m));
+}
+
+// photo roofs
+const roofGroup = new THREE.Group(); scene.add(roofGroup);
+for (const r of S.roofs) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(r.p, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(r.uv, 2));
+  g.computeVertexNormals();
+  roofGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex(r.t), side: THREE.DoubleSide })));
+}
+
+// a wall quad (a -> b, z0 -> z1), pushed out along n by off
+function quad(w, off) {
+  const ax = w.a[0] + w.n[0] * off, ay = w.a[1] + w.n[1] * off, bx = w.b[0] + w.n[0] * off, by = w.b[1] + w.n[1] * off;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(
+    [ax, ay, w.z0, bx, by, w.z0, bx, by, w.z1, ax, ay, w.z1], 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 1, 0, 0, 0], 2));
+  g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
+  return g;
+}
+const wallGroup = new THREE.Group(); scene.add(wallGroup);
+for (const w of S.walls) {
+  const m = new THREE.Mesh(quad(w, 0), new THREE.MeshLambertMaterial({ map: tex(w.t), side: THREE.DoubleSide }));
+  m.userData = w.info; wallGroup.add(m);
+}
+const flagGroup = new THREE.Group(); scene.add(flagGroup);
+for (const f of S.flags) {
+  const m = new THREE.Mesh(quad(f, 0.06), new THREE.MeshBasicMaterial({
+    color: new THREE.Color(...f.c), transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+  m.userData = { reason: f.r }; flagGroup.add(m);
+}
+document.getElementById('flags').onchange = e => { flagGroup.visible = e.target.checked; };
+document.getElementById('photos').onchange = e => { wallGroup.visible = e.target.checked; };
+document.getElementById('roofs').onchange = e => { roofGroup.visible = e.target.checked; };
+
+// the view: the url's #x,y,z,tx,ty,tz, else looking at the textured walls' middle
+const pts = S.walls.length ? S.walls.map(w => [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2]) : [[0, 0]];
+const mx = pts.reduce((s, p) => s + p[0], 0) / pts.length, my = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+const h = location.hash.slice(1).split(',').map(Number);
+if (h.length === 6 && h.every(Number.isFinite)) { camera.position.set(h[0], h[1], h[2]); controls.target.set(h[3], h[4], h[5]); }
+else { camera.position.set(mx - 60, my - 160, 90); controls.target.set(mx, my, 0); }
+controls.update();
+window.__view = (x, y, z, tx, ty, tz) => { camera.position.set(x, y, z); controls.target.set(tx, ty, tz); controls.update(); };
+
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+canvas.addEventListener('click', ev => {
+  mouse.set(ev.clientX / innerWidth * 2 - 1, -ev.clientY / innerHeight * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects([...wallGroup.children, ...flagGroup.children], false)[0];
+  const el = document.getElementById('pick');
+  if (!hit) { el.textContent = ''; return; }
+  const d = hit.object.userData;
+  el.innerHTML = d.reason ? `Fallback wall: ${d.reason}` :
+    `Building ${d.bid}, wall ${d.wall}: valid ${Math.round(100 * d.valid)} %<br>` + d.src.map(i =>
+      `<a href="https://www.mapillary.com/app/?pKey=${i}" target="_blank">${i}</a>`).join(', ') +
+    (d.by.length ? ` (by ${d.by.join(', ')})` : '');
+});
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+window.__ready = true;
+</script>
+</body>
+</html>
