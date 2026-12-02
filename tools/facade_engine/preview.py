@@ -135,7 +135,8 @@ def write(run):
             proc_P.append(np.c_[Q[:, 0] - cx, Q[:, 1] - cy, Q[:, 2] - z_ref])
             proc_C.append(cc)
     ground = _ground(run, out, z_ref)
-    scene = {"area": run.area.get("name"), "coverage": run.coverage, "walls": walls, "flags": flags,
+    atlases = pack_atlases(tex_dir, walls + roofs_out)
+    scene = {"area": run.area.get("name"), "coverage": run.coverage, "walls": walls, "flags": flags, "atlases": atlases,
              "roofs": roofs_out, "ground": ground,
              "proc": {"p": np.round(np.concatenate(proc_P), 3).ravel().tolist() if proc_P else [],
                       "c": np.round(np.concatenate(proc_C), 3).ravel().tolist() if proc_C else []},
@@ -169,3 +170,55 @@ def _ground(run, out, z_ref, cell=10.0, px=2048):
                     [cv2.IMWRITE_JPEG_QUALITY, 88])
         g.update(t="ground.jpg", x1=float(x1), y1=float(y1))
     return g
+
+
+ATLAS_PX = 4096
+ATLAS_PAD = 2
+ATLAS_MAX_ITEM = 1024
+
+
+def pack_atlases(tex_dir, items):
+    """The items' textures (item["t"] in tex_dir) packed into ATLAS_PX sheets (shelf packing, tallest first, each
+    texture's edge extended by ATLAS_PAD against mip bleeding, none past ATLAS_MAX_ITEM a side): each item gets
+    "ai" (its sheet's index) and "r" (u0, v0, u1, v1, v from the top); the single files are removed. Returns the
+    sheets' file names. (The preview's version of Phase 2's per-tile atlases.)"""
+    imgs = {}
+    for it in items:
+        im = cv2.imread(str(tex_dir / it["t"]), cv2.IMREAD_COLOR)
+        h, w = im.shape[:2]
+        k = min(1.0, ATLAS_MAX_ITEM / max(h, w))
+        if k < 1:
+            im = cv2.resize(im, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA)
+        imgs[it["t"]] = im
+    order = sorted(set(imgs), key=lambda t: -imgs[t].shape[0])
+    sheets, place = [], {}
+    x = y = row_h = 0
+    cur = None
+    for t in order:
+        im = imgs[t]
+        h, w = im.shape[0] + 2 * ATLAS_PAD, im.shape[1] + 2 * ATLAS_PAD
+        if cur is None or x + w > ATLAS_PX:
+            x, y, row_h = 0, y + row_h, 0
+        if cur is None or y + h > ATLAS_PX:
+            cur = np.zeros((ATLAS_PX, ATLAS_PX, 3), np.uint8)
+            sheets.append(cur)
+            x = y = row_h = 0
+        cur[y:y + h, x:x + w] = cv2.copyMakeBorder(im, ATLAS_PAD, ATLAS_PAD, ATLAS_PAD, ATLAS_PAD, cv2.BORDER_REPLICATE)
+        place[t] = (len(sheets) - 1, ((x + ATLAS_PAD) / ATLAS_PX, (y + ATLAS_PAD) / ATLAS_PX,
+                                      (x + ATLAS_PAD + im.shape[1]) / ATLAS_PX, (y + ATLAS_PAD + im.shape[0]) / ATLAS_PX))
+        x += w
+        row_h = max(row_h, h)
+    names = []
+    for i, sh in enumerate(sheets):
+        used = sh.any(2).any(1).nonzero()[0]
+        sh = sh[: int(used.max()) + 1 if len(used) else 1]      # (the last sheet cut to its used rows)
+        name = f"atlas_{i}.webp"
+        cv2.imwrite(str(tex_dir / name), sh, [cv2.IMWRITE_WEBP_QUALITY, 88])
+        names.append({"t": name, "h": sh.shape[0] / ATLAS_PX})
+    for it in items:
+        a, r = place[it["t"]]
+        hs = names[a]["h"]
+        it["ai"], it["r"] = a, [round(r[0], 6), round(r[1] / hs, 6), round(r[2], 6), round(r[3] / hs, 6)]
+        (tex_dir / it["t"]).unlink(missing_ok=True)
+        del it["t"]
+    return [n["t"] for n in names]

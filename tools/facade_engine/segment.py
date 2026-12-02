@@ -26,7 +26,7 @@ MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 PERSP_W = 1024              # perspective / fisheye images are segmented at this width
 PANO_W = 2048               # panoramas at this width, the band within PANO_LAT degrees of the horizon only
-PANO_LAT = 50.0
+PANO_LAT = 40.0             # (walls 5-60 m away up to ~15 m tall sit within it)
 
 
 def model_dir(cache_dir):

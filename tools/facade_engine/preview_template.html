@@ -108,29 +108,34 @@ if (S.ground) {
   scene.add(new THREE.Mesh(g, m));
 }
 
+// the atlases: one material each (an item's uv mapped into its rectangle r = u0, v0, u1, v1)
+const atlasMats = (S.atlases || []).map(t => new THREE.MeshLambertMaterial({ map: tex(t), side: THREE.DoubleSide }));
+const inRect = (uv, r) => uv.map((x, i) => i % 2 ? r[1] + x * (r[3] - r[1]) : r[0] + x * (r[2] - r[0]));
+
 // photo roofs
 const roofGroup = new THREE.Group(); scene.add(roofGroup);
 for (const r of S.roofs) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(r.p, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(r.uv, 2));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(inRect(r.uv, r.r), 2));
   g.computeVertexNormals();
-  roofGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex(r.t), side: THREE.DoubleSide })));
+  roofGroup.add(new THREE.Mesh(g, atlasMats[r.ai]));
 }
 
 // a wall quad (a -> b, z0 -> z1), pushed out along n by off
-function quad(w, off) {
+function quad(w, off, r) {
   const ax = w.a[0] + w.n[0] * off, ay = w.a[1] + w.n[1] * off, bx = w.b[0] + w.n[0] * off, by = w.b[1] + w.n[1] * off;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(
     [ax, ay, w.z0, bx, by, w.z0, bx, by, w.z1, ax, ay, w.z1], 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 1, 0, 0, 0], 2));
+  const uv = [0, 1, 1, 1, 1, 0, 0, 0];
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(r ? inRect(uv, r) : uv, 2));
   g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
   return g;
 }
 const wallGroup = new THREE.Group(); scene.add(wallGroup);
 for (const w of S.walls) {
-  const m = new THREE.Mesh(quad(w, 0), new THREE.MeshLambertMaterial({ map: tex(w.t), side: THREE.DoubleSide }));
+  const m = new THREE.Mesh(quad(w, 0, w.r), atlasMats[w.ai]);
   m.userData = w.info; wallGroup.add(m);
 }
 const flagGroup = new THREE.Group(); scene.add(flagGroup);
