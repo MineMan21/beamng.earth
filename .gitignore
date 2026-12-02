@@ -32,3 +32,6 @@ build/
 native/serverlist/target/
 server/earthfast.FAST-BUILD-do-not-commit
 *.prof
+
+# facade-engine (fork addition): local secrets, e.g. MAPILLARY_TOKEN
+.env
