@@ -153,6 +153,11 @@ M.SCHEMA = {
   expWatertight = { kind = 'bool', default = false, label = 'Closed 3D models' },
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
+  -- facade-engine (fork): photo facades (server/facades.py, tools/facade_engine) and their options
+  expFacades = { kind = 'bool', default = false, label = 'Photo facades' },
+  facadeTexelCm = { kind = 'enum', default = '4', values = { '2', '3', '4', '6', '8' }, label = 'Photo facade detail (cm per pixel)' },
+  facadeVramMb = { kind = 'enum', default = '256', values = { '128', '256', '512', '1024' }, label = 'Photo facade video memory (MB)' },
+  facadeCacheGb = { kind = 'enum', default = '10', values = { '2', '5', '10', '20', '50' }, label = 'Photo facade cache (GB)' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -220,7 +225,8 @@ M.ORDER = { 'quality', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundGrid', 't
   'expNlRoadSigns', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
   'expWearStrips', 'expGradeGuard', 'expPhotoSurface', 'expTerrainBumps', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
-  'expCanadaLidar', 'expStaleRevisit' }
+  'expCanadaLidar', 'expStaleRevisit',
+  'expFacades', 'facadeTexelCm', 'facadeVramMb', 'facadeCacheGb' }   -- (facade-engine, fork)
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true }

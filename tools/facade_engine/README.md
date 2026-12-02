@@ -1,4 +1,4 @@
-# Facade engine (prototype, Phase 1)
+# Facade engine (Phases 1 and 2)
 
 Real-world facade textures for BeamNG.Earth's buildings from open street-level imagery (Mapillary), and roof textures
 from the aerial photos (USDA NAIP). Standalone: no game and no running server. It plans the buildings with the
@@ -70,3 +70,35 @@ uses ~1.3 GB), `--pano-thumb original|2048`, `--no-refine`, `--no-segment`, `--n
 | Cleanup: views laid best first with feathered edges and matched colours; small holes inpainted; walls of a building colour-matched | `compose.py` |
 | Roofs: NAIP at 0.3 m from the ImageServers, cropped top-down per roof | `roofs.py` |
 | Output | `report.py`, `preview.py` |
+
+## In the game (Phase 2)
+
+1. Install the engine's packages into the **same Python the world server runs with** (the install's `.venv`), and
+   put your Mapillary client token in the repository's `.env` (above).
+2. Settings > Experimental > **Photo facades**. It takes effect from the next start of BeamNG.Earth. Its options:
+   - detail: the texel size cap, 4 cm by default;
+   - video memory: the facades near you share it, 256 MB by default;
+   - cache: the downloaded street photos, 10 GB by default.
+3. Pre-bake the places you drive (recommended for Tulsa), or let the server ask for them as you go:
+
+```sh
+cd tools
+python -m facade_engine prebake --area tulsa_cherry_street            # a test area
+python -m facade_engine prebake --bbox=-96.00,36.13,-95.95,36.16       # any bbox (several hours a km2 on a CPU)
+python -m facade_engine pack export --bbox=... --out cherry.tar.gz     # share it (CC BY-SA: ATTRIBUTION.md inside)
+python -m facade_engine pack import cherry.tar.gz
+python -m facade_engine server-check --area cherry_street --out ../out/check   # the server's own tiles, no game
+```
+
+How it works in the server (`server/facades.py`): a road tile's buildings are matched to the facade cache by
+position, never generated inline.
+- **Walls:** a matched wall's triangles take the tile's atlas (one DXT1 DDS with mips per tile, named by its
+  content) and UVs into its rectangle. The windows laid over it and the door model on it are dropped.
+- **Roofs:** upward-facing triangles take the NAIP crop.
+- **Fallback:** every other wall keeps its procedural look, tinted toward the photos' colour on a building that has
+  photo walls.
+- **Far tiles:** they get their own atlas at a quarter of the size.
+- **Missing areas:** places not processed yet are queued for `python -m facade_engine worker`, which the server
+  starts on its own at low priority. Those tiles are rebuilt on a later visit, and cached tiles are re-checked
+  after 30 days.
+- **Credits:** the credits overlay shows "Mapillary contributors (CC BY-SA)" wherever photo facades are near.

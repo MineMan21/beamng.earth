@@ -145,7 +145,8 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 | DC Buildings 3D 2024 | DC Office of the CTO | benchmark near Baltimore | CC BY 4.0 | "DC OCTO" | planned (benchmark) |
 | USGS 3DEP lidar point clouds | U.S. Geological Survey | building heights/roofs and canopy in the US | public domain | "USGS 3DEP" | planned |
 | LiDAR HD | IGN France | buildings, canopy heights | Etalab Open Licence 2.0 | "IGN - LiDAR HD" | planned |
-| Mapillary street-level imagery | Mapillary (Meta) | tuning the city generator against real photos | CC BY-SA 4.0, free API token | "Street-level imagery: Mapillary" | planned (reference) |
+| Mapillary street-level imagery | Mapillary (Meta) and its contributors | photo facades (facade-engine, fork addition: `tools/facade_engine`, `server/facades.py`; off by default, Settings > Experimental > Photo facades): walls rectified from the images, masked, colour-matched; tuning the city generator against real photos | CC BY-SA 4.0 (images and the textures made from them), free API token (the user's own) | "Building facades: street-level imagery (c) Mapillary contributors, CC BY-SA 4.0" in the credits overlay; each facade's contributors in its facade.json and a pack's ATTRIBUTION.md | in use (fork, experimental) |
+| SegFormer-B2 (Cityscapes) | NVIDIA (ONNX export: Xenova on Hugging Face) | the facade engine's masks of cars, people, trees and poles (downloaded at first use, not redistributed) | NVIDIA Source Code License for SegFormer (non-commercial) | - | in use (fork, facade engine) |
 
 ## Software and libraries
 
@@ -186,7 +187,8 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 
 - Mapillary street-level photos (© Mapillary contributors, CC BY-SA 4.0), through the Mapillary API with
   the user's own token, as references for street-level comparison (tools/streetview.py; kept local, not
-  redistributed).
+  redistributed). The facade engine (fork addition, above) turns them into wall textures: those are CC BY-SA 4.0
+  derivatives, kept in the player's cache or in facade packs with their attribution, never in this repository.
 - USGS NAIP orthoimagery (U.S. Department of Agriculture / USGS, public domain), through the USGS
   ImageServer, as bird's-eye references for road and intersection geometry (tools/ortho_naip.py,
   tools/ortho_overlay.py; kept local).

@@ -1814,6 +1814,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                                                   origin=(x0, y0))
         bld, _entries = buildingsmod.road_tile(frame, tx, ty, _s.md, elev, None, None, items, custom=_custom,
                                                out_dir=out_dir, vfs_dir=vfs_dir, entries=_entries, radii=_radii)
+        if bld is not None and len(bld) > 3 and bld[3] is not None and props is not None:
+            props[:] = bld[3].drop_doors(props)     # facade-engine (fork): no door model on a photo wall
         mark("bld")
         garage_sound = buildingsmod.garage_sound_boxes(items, *box[:2], roadsmod.SOUND_GARAGE)
         oil_wells = oilwells.tile_wells(frame, tx, ty, elev)     # (the mod's pump jacks)
@@ -2052,6 +2054,12 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                                    speed_traps=getattr(P, "speed_traps", ()), bus_col=getattr(P, "bus_col", None))
         with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
             data = json.loads(f.read())
+        fm = data.get("facadeMat")      # facade-engine (fork): the photo facades' atlas, named by content (facades.py)
+        if isinstance(fm, dict) and fm.get("texture"):
+            fname = fm["texture"].rsplit("/", 1)[-1]
+            if os.path.exists(os.path.join(tmpdir, fname)) and not os.path.exists(os.path.join(out_dir, fname)):
+                with open(os.path.join(tmpdir, fname), "rb") as fh:
+                    _write_bytes(os.path.join(out_dir, fname), fh.read())
         files = roadsmod.shape_files(0, tile, None)
         parts = {}
         for what, fname in files.items():
@@ -2274,7 +2282,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             # own names: kept with it, or a later session's hit pointed at files its folder never had)
             with open(os.path.join(out_dir, names["json"]), encoding="utf-8") as fh:
                 for name in revisit.shapes_in(fh.read(), vfs_dir):
-                    if name.startswith("threedmr_") and name not in blobs:
+                    if (name.startswith("threedmr_") or name.startswith("bne_fac_")) and name not in blobs:    # (bne_fac_: facade-engine)
                         with open(os.path.join(out_dir, name), "rb") as fh2:
                             blobs[name] = fh2.read()
             for name, p in _town_face_files(out_dir, vfs_dir, names["json"]):     # (its town signs' faces too)

@@ -52,10 +52,10 @@ class Run:
         self.cfg = cfg or Settings()
         self.cache = Path(cache_dir or default_cache_dir()) / "facades" / f"v{ENGINE_VERSION}"
         self.server_cache = Path(cache_dir or default_cache_dir())
-        self.out = Path(out_dir)
-        self.out.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self.run_dir = self.cache / "runs" / stamp
+        self.out = Path(out_dir) if out_dir else self.run_dir       # (the worker: the run's folder only)
+        self.out.mkdir(parents=True, exist_ok=True)
         self.scratch = self.run_dir / "views"
         self.scratch.mkdir(parents=True, exist_ok=True)
         self.skips = []
@@ -294,6 +294,10 @@ class Run:
                     p = d / f"wall_{key[1]}.webp"
                     cv2.imwrite(str(p), cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA), [cv2.IMWRITE_WEBP_QUALITY, 90])
                     self.results[key]["file"] = str(p)
+                    m = rgba[..., 3] > 127
+                    if m.any():     # (the server's seam tint: facades.py)
+                        self.results[key]["mean_rgb"] = [round(float(v) / 255, 4)
+                                                         for v in rgba[..., :3][m].reshape(-1, 3).mean(0)]
         self._t("per_wall", t0)
 
     # --- 6 -----------------------------------------------------------------------------------------------------------
@@ -315,9 +319,13 @@ class Run:
         self._t("roofs", t0)
 
     # --- 7 -----------------------------------------------------------------------------------------------------------
-    def write(self):
+    def write(self, preview_on=True):
+        """Each building's facade.json (walls by their end points in lat / lon; the roof crop's corners), the cells'
+        index (index.update: the server's lookup, facades.py), the coverage report and, with preview_on, the preview."""
+        from . import index as indexmod
         from . import preview, report
         t0 = time.time()
+        entries = []
         for bi, b in enumerate(self.blds):
             walls = []
             for w in b.walls:
@@ -328,29 +336,50 @@ class Run:
                               **({"texture": Path(r["file"]).name} if r and r.get("file") else {}),
                               **({k: v for k, v in r.items() if k != "file"} if r else {})})
             d = self.cache / "buildings" / b.bid[1:3] / b.bid
-            if any("texture" in w for w in walls) or bi in self.roof_files:
-                d.mkdir(parents=True, exist_ok=True)
-                rf = self.roof_files.get(bi)
-                (d / "facade.json").write_text(json.dumps({
-                    "bid": b.bid, "engine": ENGINE_VERSION, "centroid_ll": b.centroid_ll, "base_z": b.base_z,
-                    "eave_z": b.eave_z, "meta": b.meta, "walls": walls,
-                    "roof": {"texture": "roof.webp", "box_xy0_y1_texel": rf[1], "source": self.ortho.source,
-                             "frame_center": self.area["center"]} if rf else None,
-                    "licence": "CC BY-SA 4.0 (walls: Mapillary contributors, listed per wall); roofs: USDA NAIP, "
-                               "public domain"}, indent=1))
+            d.mkdir(parents=True, exist_ok=True)
+            rf = self.roof_files.get(bi)
+            roof = None
+            if rf:
+                x0, y1, t = rf[1]
+                H, W = cv2.imread(rf[0], cv2.IMREAD_UNCHANGED).shape[:2]
+                cla, clo = self.A.to_ll(np.array([x0, x0 + W * t, x0]), np.array([y1, y1, y1 - H * t]))
+                roof = {"texture": "roof.webp", "size_px": [W, H], "texel_m": t, "source": self.ortho.source,
+                        "corners_ll": [[float(cla[k]), float(clo[k])] for k in range(3)]}     # (top left, top right,
+                                                                                               # bottom left: outer edges)
+            textured = any("texture" in w for w in walls)
+            area = float(abs(np.sum(b.ring[:, 0] * np.roll(b.ring[:, 1], -1) - np.roll(b.ring[:, 0], -1) * b.ring[:, 1])) / 2)
+            rec = {"bid": b.bid, "engine": ENGINE_VERSION, "made_at": time.time(), "centroid_ll": b.centroid_ll,
+                   "area_m2": round(area, 2), "base_z": b.base_z, "eave_z": b.eave_z, "meta": b.meta, "walls": walls,
+                   "roof": roof, "imagery_version": self.imagery_version(bi),
+                   "licence": "CC BY-SA 4.0 (walls: Mapillary contributors, listed per wall); roofs: USDA NAIP, "
+                              "public domain"}
+            tmp = d / "facade.json.tmp"
+            tmp.write_text(json.dumps(rec, indent=1))
+            os.replace(tmp, d / "facade.json")
+            entries.append({"bid": b.bid, "c": [round(b.centroid_ll[0], 7), round(b.centroid_ll[1], 7)],
+                            "area": round(area, 2), "dir": f"buildings/{b.bid[1:3]}/{b.bid}", "textured": textured})
+        indexmod.update(self.cache, entries, self.area["bbox"])
         self.coverage = report.coverage(self)
         report.write(self)
-        preview.write(self)
+        if preview_on:
+            preview.write(self)
         self._t("write", t0)
 
-    def build(self):
+    def imagery_version(self, bi):
+        """A hash of the engine's version and the images that could see the building (its walls' candidates): new
+        uploads near it, or a new engine, make another."""
+        import hashlib
+        ids = sorted({v.image_id for (k, wi), vs in self.cands.items() if k == bi for v in vs})
+        return hashlib.sha1(f"{ENGINE_VERSION}:{','.join(ids)}".encode()).hexdigest()[:16]
+
+    def build(self, preview_on=True):
         self.load_buildings()
         self.load_images()
         self.candidates()
         self.per_image()
         self.per_wall()
         self.roofs()
-        self.write()
+        self.write(preview_on)
         if not self.cfg.extra.get("keep_views"):
             shutil.rmtree(self.scratch, ignore_errors=True)
         return self.coverage

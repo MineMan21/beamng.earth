@@ -2865,7 +2865,7 @@ def _concat(meshes):
 
 
 @profile_step('Building mesh assembly')
-def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod=False):
+def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod=False, post=None):
     """build() split into meshes of at most max_verts vertices each (whole buildings per mesh): a list, [] if empty.
     Each building is built once (build draws them one by one) and the meshes joined. with_lod: each mesh carries the
     lite mesh of its buildings as a 7th element (write: the shape's coarse detail). A building alone past VERTS_MAX
@@ -2885,6 +2885,8 @@ def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod
 
     for i, item in enumerate(specs_and_ground):
         one = prepared[i][0] if prepared is not None else build([item], lite)
+        if post is not None:            # facade-engine (fork): the building's photo walls and roof (facades.py)
+            one = post(item, one, lite)
         if one is None:
             continue
         if len(one[0]) > VERTS_MAX:
@@ -2897,6 +2899,8 @@ def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod
         n += len(one[0])
         if with_lod and not lite:
             o = prepared[i][1] if prepared is not None else build([item], lite=True)
+            if post is not None:        # facade-engine (fork)
+                o = post(item, o, True)
             if o is not None:
                 cur_lite.append(o)
     flush()
@@ -6979,9 +6983,11 @@ def road_tile(
         items = _suppress_under_models(items, radii, x0, y0)
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
-    meshes = build_parts(items, with_lod=True)
+    import facades              # facade-engine (fork): photo facades where the cache has them (off by default)
+    fac = facades.tile(frame, x0, y0, items, getattr(md, "cache_dir", None))
+    meshes = build_parts(items, with_lod=True, post=fac.apply if fac is not None else None)
     bld = (
-        (meshes, collider_boxes(items, x0, y0), collision_mesh(items))
+        (meshes, collider_boxes(items, x0, y0), collision_mesh(items), fac)
         if meshes
         else None
     )
@@ -7073,8 +7079,13 @@ def far_tile(frame, tx, ty, md, ground, out_dir, vfs_dir, aid, lamp_region=None,
     import json
     import os
     items, lamps, (x0, y0, _x1, _y1) = far_items(frame, tx, ty, md, ground, lamp_region, urban_fn, widths, left_hand)
-    mesh = build_parts(items, lite=True)      # (meshes under the 16-bit indices, one shape: write)
+    import facades              # facade-engine (fork): the far tiles' coarser photo facades (off by default)
+    fac = facades.tile(frame, x0, y0, items, getattr(md, "cache_dir", None), far=True)
+    mesh = build_parts(items, lite=True, post=fac.apply if fac is not None else None)
     data = {"v": 1}
+    if fac is not None and mesh:
+        fac.write(out_dir)
+        data["facadeMat"] = fac.material(vfs_dir)
     if lamps:
         data["lamps"] = lamps
     if mesh:

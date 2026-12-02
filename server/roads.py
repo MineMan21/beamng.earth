@@ -13216,6 +13216,9 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
             buildings.write(os.path.join(out_dir, shape), mesh)
             data[what] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
             boxes[what] = bld[1]
+        if len(bld) > 3 and bld[3] is not None:     # facade-engine (fork): the photo facades' atlas (facades.py)
+            bld[3].write(out_dir)
+            data["facadeMat"] = bld[3].material(vfs_dir)
         if len(bld) > 2 and bld[2] is not None:     # the lean physics-only mesh (the drawn ones then only render)
             shape = f"bldcol_{aid}_{tx}_{ty}.cdae"
             buildings.write(os.path.join(out_dir, shape), bld[2], collision_only=True)

@@ -3424,6 +3424,8 @@ class Server:
                 custom_entries = _baked_entries
             bld, _ = buildingsmod.road_tile(anchor.frame, tx, ty, self.mapdata, elev, None, None,
                                             items, entries=_baked_entries, radii=_baked_radii)
+            if bld is not None and len(bld) > 3 and bld[3] is not None and props is not None:
+                props[:] = bld[3].drop_doors(props)     # facade-engine (fork): no door model on a photo wall
             garage_sound = buildingsmod.garage_sound_boxes(items, *roadsmod.tile_bbox(tx, ty)[:2],
                                                            roadsmod.SOUND_GARAGE)
             oil_wells = oilwells.tile_wells(anchor.frame, tx, ty, elev)     # (the mod's pump jacks)

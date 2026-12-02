@@ -127,6 +127,7 @@ FEATURES = {
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
+    "fac:mapillary": "Mapillary contributors (CC BY-SA)",       # facade-engine (fork): photo facades (facades.py)
 }
 # (the full wordings of features whose licences name each provider: hello.attribution / CREDITS.md)
 LONG = {
@@ -151,6 +152,8 @@ LONG = {
     "roof:lod2-ee": "Building 3D model data: Republic of Estonia Land and Spatial Development Board 2026 (open data "
                     "licence, https://geoportaal.maaruum.ee/opendata-licence); roof shapes read from the models' "
                     "faces, data changed",
+    "fac:mapillary": "Building facades: street-level imagery (c) Mapillary contributors, CC BY-SA 4.0 "
+                     "(www.mapillary.com), rectified and changed; the textures are CC BY-SA 4.0",
     "roof:lod2-wien": "Roof shapes and heights in Vienna: Datenquelle: Stadt Wien - data.wien.gv.at (Generalisiertes "
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
 }
@@ -159,6 +162,7 @@ GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation
           ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"), ("sea", "Sea depth", "Far sea"),
           ("bridge", "Bridges", "Far bridges"), ("model", "3D models", "Far 3D models"),
           ("roof", "Roofs", "Far roofs"), ("bld", "Buildings", "Far buildings"),
+          ("fac", "Facades", "Far facades"),           # facade-engine (fork)
           ("roadz", "Road heights", "Far road heights"),
           ("air", "Airports", "Far airports"), ("wx", "Weather", "Far weather"),
           ("grav", "Gravity", "Far gravity"), ("climate", "Climate", "Far climate")]
@@ -306,6 +310,12 @@ def feature_ids(conn):
             import roadz
             if roadz.hk_credited_near(getattr(md, "cache_dir", None), lat, lon, FEATURE_NEAR_M):
                 ids.add("roadz:hk")
+        except Exception:
+            pass
+        try:                        # facade-engine (fork): a photo facade near (the facade cache's index, facades.py)
+            import facades
+            if facades.credited_near(getattr(md, "cache_dir", None), lat, lon, FEATURE_NEAR_M):
+                ids.add(facades.CREDIT_ID)
         except Exception:
             pass
         try:                        # (a 3dmr.eu model near: threedmr's cached answers only)

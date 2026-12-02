@@ -131,6 +131,15 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expStaleRevisit", type: "bool", default: false, name: "Show the older world while rebuilding", desc: "Experimental. After an update, places you visited before show the previous version's roads, trees, signs and ground photos while the new version builds them, instead of loading as a first visit.",
         note: RESTART_NOTE },
+      // facade-engine (fork): photo facades (server/facades.py, tools/facade_engine)
+      { id: "expFacades", type: "bool", default: false, name: "Photo facades", desc: "Experimental. Buildings get their real walls and roofs: walls rectified from Mapillary's street-level photos (CC BY-SA, credited in the corner), roofs from the aerial photo, where the facade engine has made them; every other wall keeps the usual look. New places are processed in the background (it takes minutes per street on a CPU) and show their photo walls on a later visit. Needs the facade engine's Python packages (tools/facade_engine/README.md) and a Mapillary token.",
+        note: RESTART_NOTE },
+      { id: "facadeTexelCm", type: "select", default: "4", name: "Photo facade detail", desc: "The finest detail stored for a photo wall. The photos rarely hold more than 3-5 cm per pixel at street distance; finer costs disk and video memory for little.", showIf: c => c.expFacades === true,
+        options: [ { label: "2 cm", value: "2" }, { label: "3 cm", value: "3" }, { label: "4 cm (default)", value: "4" }, { label: "6 cm", value: "6" }, { label: "8 cm", value: "8" } ], note: RESTART_NOTE },
+      { id: "facadeVramMb", type: "select", default: "256", name: "Photo facade video memory", desc: "The video memory the photo facades near you may use together; each street's facades are scaled down to fit their share.", showIf: c => c.expFacades === true,
+        options: [ { label: "128 MB", value: "128" }, { label: "256 MB (default)", value: "256" }, { label: "512 MB", value: "512" }, { label: "1 GB", value: "1024" } ], note: RESTART_NOTE },
+      { id: "facadeCacheGb", type: "select", default: "10", name: "Photo facade cache", desc: "The disk the facade engine may use for downloaded street photos (the finished facades are small and kept).", showIf: c => c.expFacades === true,
+        options: [ { label: "2 GB", value: "2" }, { label: "5 GB", value: "5" }, { label: "10 GB (default)", value: "10" }, { label: "20 GB", value: "20" }, { label: "50 GB", value: "50" } ], note: RESTART_NOTE },
     ],
   },
   {

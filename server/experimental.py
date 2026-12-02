@@ -15,6 +15,7 @@ decisions.vkey_doc: the shared decision archives, built with the default switche
 other keys for the same world and lose the archives. A variable already in the environment (set by hand) is kept.
 """
 import json
+import math
 import os
 
 SETTINGS_FILE = ("settings", "beamngEarth.json")    # (cpupin.MOD_SETTINGS; the game writes it in lower case on Linux)
@@ -45,8 +46,16 @@ FEATURES = (
     ("expWatertight", {"BNE_WATERTIGHT": "on"}, None),                    # shells.ON
     ("expCanadaLidar", {"BNE_LIDARBC": "1", "BNE_HRDEM_NEAR": "1"}, None),     # dem.LIDARBC / HRDEM_NEAR
     ("expStaleRevisit", {"BNE_STALE_REVISIT": "on"}, None),               # revisit.STALE_ON (not a key: NOT_SWITCHES)
+    ("expFacades", {"BNE_FACADES": "on"}, None),                          # facade-engine (fork): facades.ON
 )
 IDS = tuple(f[0] for f in FEATURES)
+# facade-engine (fork): the photo facades' options (number settings), put into the environment only while the setting
+# they need is on: (setting id, variable, the setting it needs)
+VALUES = (
+    ("facadeTexelCm", "BNE_FACADE_TEXEL_CM", "expFacades"),     # tools/facade_engine: the texel size cap
+    ("facadeVramMb", "BNE_FACADE_VRAM_MB", "expFacades"),       # facades.VRAM_MB
+    ("facadeCacheGb", "BNE_FACADE_CACHE_GB", "expFacades"),     # tools/facade_engine: the facade cache's cap
+)
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on
 # by default (and hidden) before version 3, its true then was the old default, not the player's choice
 SINCE_VERSION = {"roadSigns": 3}
@@ -83,8 +92,17 @@ def env_for(settings):
     """{variable: value} of the switches the settings dict turns on (nothing for a switch that is off)."""
     by_id = {sid: env for sid, env, _needs in FEATURES}
     out = {}
-    for sid in chosen(settings):
+    on = chosen(settings)
+    for sid in on:
         out.update(by_id[sid])
+    for sid, var, needs in VALUES:      # facade-engine (fork)
+        v = settings.get(sid)
+        try:
+            v = float(v) if v is not None and not isinstance(v, bool) else None
+        except (TypeError, ValueError):
+            v = None
+        if needs in on and v is not None and math.isfinite(v) and v > 0:
+            out[var] = f"{v:g}"
     return out
 
 

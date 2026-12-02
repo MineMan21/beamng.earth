@@ -737,3 +737,12 @@ it affects).
 ## License
 Code: MIT, see [LICENSE](LICENSE). BeamNG.drive is a trademark of BeamNG GmbH; this is an unofficial
 fan project and contains no BeamNG assets.
+
+**Photo facades (this fork's facade engine, experimental, off by default).** The facade engine's code
+(`tools/facade_engine/`, `server/facades.py`, `facademat.lua`) is MIT like the rest. The textures it makes are
+**not**: wall textures are derived from Mapillary's street-level images (© Mapillary contributors) and are
+**CC BY-SA 4.0**, roof textures come from USDA NAIP (public domain). They are made on the player's machine into
+the cache (`~/.cache/beamng-earth/facades/`) or shared as facade packs carrying their `ATTRIBUTION.md`, and are
+never part of this repository. The credits overlay names Mapillary's contributors wherever photo facades are near.
+The segmentation model it downloads (SegFormer, NVIDIA) is licensed for non-commercial use. Details:
+[tools/facade_engine/README.md](tools/facade_engine/README.md), [docs/facade-engine/](docs/facade-engine/).

@@ -971,6 +971,11 @@ function M.geoWalk(t, what)
   return { shape = partShape(t, what), pos = { x, y, z }, rot = pp.q }
 end
 
+-- facade-engine (fork): a tile's photo facades' atlas Material, made before its shapes spawn (facademat.lua)
+local function facadeMat(data)
+  if type(data) == 'table' and type(data.facadeMat) == 'table' then require('beamngEarth/facademat').ensure(data.facadeMat) end
+end
+
 -- Server message `roads_tile` for a geotile key: its content (data: the JSON; frame, h, slots, exact).
 function M.onGeoTile(msg, currentAnchor, a)
   a = a or anchorObj
@@ -982,6 +987,7 @@ function M.onGeoTile(msg, currentAnchor, a)
     lastError = 'unreadable road geotile ' .. tostring(msg.path)
     return false
   end
+  facadeMat(data)                 -- facade-engine (fork)
   local key = geoKey(msg.key)
   local old = tiles[key]
   local h = msg.h or data.h
@@ -1500,6 +1506,7 @@ function M.onTile(msg, currentAnchor, a)
     lastError = 'unreadable road tile ' .. tostring(msg.path)
     return false
   end
+  facadeMat(data)                 -- facade-engine (fork)
   -- pooled shape files: the server's slot paths instead of the tile's own files
   local slots = {}
   for _, what in ipairs({ 'road', 'deck', 'walk', 'walkcol', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'wire', 'signs', 'tunnel', 'rail', 'rail2', 'rail3',
@@ -1631,6 +1638,7 @@ function M.onFarTile(msg, currentAnchor, kind)
   local ok, data = true, msg.data              -- (in the message, else the file: as onTile)
   if type(data) ~= 'table' then ok, data = pcall(jsonDecode, readFile(msg.path) or '') end
   if not ok or type(data) ~= 'table' then lastError = 'unreadable far building tile ' .. tostring(msg.path); return false end
+  facadeMat(data)                 -- facade-engine (fork)
   local key = tileKey(msg.anchorId, (kind or '') .. msg.key)
   if not kind then farSeen[key] = true end
   local old = far[key]
@@ -1826,6 +1834,7 @@ function M.onFarGeo(msg, currentAnchor, kind)
     lastError = 'unreadable far geotile ' .. tostring(msg.path)
     return false
   end
+  facadeMat(data)                 -- facade-engine (fork)
   local key = farGeoKey(k, msg.key)
   if k == 'F' then farSeen[key] = true end
   local old = far[key]
