@@ -1,0 +1,26 @@
+{
+  "name": "tulsa_86th_e_ave",
+  "address": "7428 S 86th East Avenue, Tulsa, OK 74133, United States",
+  "geocoder": {
+    "service": "OSM Nominatim (nominatim.openstreetmap.org), one request",
+    "date": "2026-12-02",
+    "match": "osm way 1496335925 (building=house)",
+    "licence": "Data (c) OpenStreetMap contributors, ODbL 1.0"
+  },
+  "center": {
+    "lat": 36.0557066,
+    "lon": -95.8816176
+  },
+  "size_m": [
+    1000.0,
+    1000.0
+  ],
+  "bbox": [
+    -95.887167,
+    36.0512005,
+    -95.8760682,
+    36.0602127
+  ],
+  "bbox_order": "minlon,minlat,maxlon,maxlat (WGS84)",
+  "note": "Use this file instead of geocoding again. bbox is 1 km x 1 km from WGS84 radii at the centre latitude."
+}
