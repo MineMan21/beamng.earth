@@ -257,3 +257,36 @@ def test_pull_push_fills_holes_with_neighbour_colours():
     out = pull_push(img * valid[..., None], valid)
     assert np.allclose(out[20, 12], (200, 100, 50), atol=25)
     assert np.allclose(out[valid], (img * valid[..., None])[valid])
+
+
+def test_plane_sweep_finds_the_real_facade():
+    from facade_engine import depth
+    from facade_engine.geometry import Occluders
+    real = make_wall((0, 1.0), (12, 1.0), 0.0, 7.0)        # the real facade: 1 m behind the footprint (y = 0)
+    foot = make_wall((0, 0.0), (12, 0.0), 0.0, 7.0)        # the footprint's wall (normal -y: real is at -1 m)
+    stacks = []
+    for cx in (2.0, 10.0):                                 # two views from different spots: different parallax
+        cam = cam_at("spherical", (cx, -12, 2.0), (6, 0, 3), w=2048, h=1024)
+        img = _checker_wall_image(cam, real, cell=0.7)
+        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        stacks.append(depth.sweep(cam, gray, None, foot, Occluders([]), None))
+    scores, pairs = depth.agreement(stacks)
+    assert pairs == 1
+    off, agree, base = depth.choose(scores)
+    assert off == -1.0, (off, scores)
+    assert agree > base + 0.2
+
+
+def test_wall_lines_ground_and_roof():
+    from facade_engine.pipeline import wall_lines
+    from facade_engine.segment import GROUND, SKY
+    # a wall probed over [98, 110] m in 120 rows of 0.1 m: ground below 100.5 m, building to 106.0 m, sky above
+    z = 110 - (np.arange(120) + 0.5) * 0.1
+    lab = np.full((120, 40), 2, np.uint8)
+    lab[z < 100.5] = GROUND[0]
+    lab[z > 106.0] = SKY
+    g, t, ng, nt = wall_lines(lab, np.ones_like(lab, bool), 98.0, 110.0)
+    assert ng == nt == 40
+    assert abs(g - 100.55) < 0.06 and abs(t - 105.95) < 0.06
+    lab[:] = 8                                              # trees everywhere: neither line
+    assert wall_lines(lab, np.ones_like(lab, bool), 98.0, 110.0)[:2] == (None, None)

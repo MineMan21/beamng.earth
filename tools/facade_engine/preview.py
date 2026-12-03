@@ -32,7 +32,10 @@ ALBEDO = {   # rough linear colours of the game's materials (before the vertex t
     "concrete": (0.7, 0.7, 0.68), "glasshouse": (0.8, 0.84, 0.84),
 }
 FLAG = {"no_imagery_in_range": (1.0, 0.55, 0.0), "no_usable_view": (1.0, 0.25, 0.25),
-        "low_valid_share": (0.85, 0.2, 0.85), "no_usable_pixels": (0.85, 0.2, 0.85), "too_short": None}
+        "low_valid_share": (0.85, 0.2, 0.85), "no_usable_pixels": (0.85, 0.2, 0.85), "too_short": None,
+        # (the quality gate's: seen, but not well enough to show; pipeline._gate)
+        "too_oblique": (1.0, 0.25, 0.25), "too_far": (1.0, 0.25, 0.25), "views_disagree": (1.0, 0.25, 0.25),
+        "drawn_taller": (1.0, 0.25, 0.25)}
 
 
 def _albedo(name):

@@ -139,6 +139,18 @@ class FacadesTest(unittest.TestCase):
         lamp = ["streetlight", float((a[0] + b[0]) / 2), float(a[1]), 200.0]
         self.assertEqual(tf.drop_doors([on, off, lamp]), [off, lamp])
 
+    def test_measured_eave_sets_the_height(self):
+        item = _house(self.frame)
+        item[0].roof = "flat"
+        _write_cache(facades.root(self.cache), self.frame, item, self.x0, self.y0)
+        p = os.path.join(facades.root(self.cache), "buildings", "te", "btest", "facade.json")
+        rec = json.load(open(p))
+        rec["eave_delta_m"] = -1.2
+        json.dump(rec, open(p, "w"))
+        h0 = float(item[0].height)
+        facades.tile(self.frame, self.x0, self.y0, [item], self.cache)
+        self.assertAlmostEqual(float(item[0].height), max(facades.EAVE_FLOOR_M, h0 - 1.2))
+
     def test_build_parts_joins_tile_buildings(self):
         item = _house(self.frame)
         _write_cache(facades.root(self.cache), self.frame, item, self.x0, self.y0)

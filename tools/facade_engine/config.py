@@ -47,7 +47,15 @@ class Settings:
     texel_m: float = 0.04               # stored texel size cap (4 cm/px; the photos rarely support finer)
     min_dist_m: float = 5.0             # a camera this close to a wall or closer is skipped (too oblique / partial)
     max_dist_m: float = 60.0
-    max_angle_deg: float = 70.0         # viewing angle off the wall's normal at most
+    max_angle_deg: float = 70.0         # viewing angle off the wall's normal at most (a candidate view)
+    # the quality gate (Phase 3, pipeline._gate): a wall is shown only when ...
+    gate_angle_deg: float = 55.0        # ... its best view is at most this oblique,
+    gate_texel_m: float = 0.08          # ... that view resolves at least this at the wall,
+    gate_agreement: float = 0.05        # ... its views do not plainly contradict each other (when 3+ pairs compare:
+                                        #     agreement tracks texture, not quality: plain walls never agree),
+    gate_sky_top: float = 0.8           # ... and its top band is not nearly all sky (drawn far taller than it is;
+                                        #     a sky band over a facade fills with its own colours)
+    compose_max_angle_deg: float = 60.0  # views more oblique than this are not laid on the texture
     min_wall_len_m: float = 2.0         # shorter walls are left procedural
     min_valid_share: float = 0.55       # a wall's texture with less valid (unmasked, seen) area falls back
     max_candidates: int = 6             # images rectified per wall (best scored first)

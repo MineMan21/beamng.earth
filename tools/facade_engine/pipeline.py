@@ -38,8 +38,12 @@ CAM_HEIGHT = {"spherical": 2.3, "perspective": 1.8, "fisheye": 1.8}     # m over
 # Cherry Street runs). Each view of a wall measures it on the wall rendered GROUND_PROBE_M deeper than its base: the
 # lowest building / wall label of a column with ground (road, sidewalk, terrain) right under it.
 GROUND_PROBE_M = 2.0
+TOP_PROBE_M = 4.0           # m the label probe reaches over the eave (at least; 60 % of the wall's height for tall ones)
 MIN_GROUND_COLS = 12
 MIN_DZ_VIEWS = 4
+MIN_HEIGHT_VIEWS = 3        # views of a building's walls that measured its roof line (_eave_deltas)
+EAVE_MIN_M = 1.0            # a building's eave is moved only when the photos put it this far off
+EAVE_FLOOR_M = 2.5          # ... never under this over its base
 HEIGHT_FIX_MAX_M = 1.6
 
 _G = {}         # the per-image workers' shared state (fork)
@@ -196,21 +200,38 @@ class Run:
         nproc = max(1, self.cfg.workers)
         with ProcessPoolExecutor(nproc, mp_context=ctx, initializer=_init_worker, initargs=(nproc,)) as ex:
             # pass 1: segment, refine the pose, measure each wall's ground line (the camera height's error)
-            poses, dz_views = {}, {}
+            poses, dz_views, seen_h = {}, {}, defaultdict(list)
             for k, f in enumerate(as_completed([ex.submit(_measure_job, *j) for j in jobs])):
                 try:
-                    iid, info, pose, dzs = f.result()
+                    iid, info, pose, dzs, hs = f.result()
                     self.align_log[iid] = info
                     poses[iid] = pose
                     dz_views[iid] = dzs
+                    for key, h in hs.items():
+                        seen_h[key].append(h)
                 except Exception as exn:
                     log.exception("image job failed: %s", exn)
                 if (k + 1) % 50 == 0:
                     log.info("measured: %d / %d", k + 1, len(jobs))
             self.height_fix = self._height_fix(dz_views)
-            # pass 2: rectify with the refined pose and the corrected camera height
+            self.eave_delta = self._eave_deltas(seen_h)
+            ed = lambda keys: {kk: self.eave_delta.get(kk[0], 0.0) for kk in keys}
+            # pass 2: each view's walls on planes shifted along their normals (depth.sweep), for the real facade's plane
+            for k, f in enumerate(as_completed([ex.submit(_sweep_job, i, p, keys, poses.get(i),
+                                                          self.height_fix.get(i, 0.0), ed(keys))
+                                                for i, p, keys in jobs if i in poses])):
+                try:
+                    f.result()
+                except Exception as exn:
+                    log.exception("sweep job failed: %s", exn)
+                if (k + 1) % 100 == 0:
+                    log.info("swept: %d / %d", k + 1, len(jobs))
+            self._planes()
+            # pass 3: rectify with the refined pose, the corrected camera height and each wall's plane
             for k, f in enumerate(as_completed([ex.submit(_rectify_job, i, p, keys, poses.get(i),
-                                                          self.height_fix.get(i, 0.0))
+                                                          self.height_fix.get(i, 0.0),
+                                                          {kk: self.wall_plane.get(kk, (0.0,))[0] for kk in keys},
+                                                          ed(keys))
                                                 for i, p, keys in jobs if i in poses])):
                 try:
                     f.result()
@@ -221,6 +242,54 @@ class Run:
         for iid, dz in self.height_fix.items():
             self.align_log.setdefault(iid, {})["height_fix_m"] = round(dz, 3)
         self._t("per_image", t0)
+
+    def _planes(self):
+        """Each wall's plane offset and its views' agreement (depth.agreement over its best MAX_VIEWS swept views):
+        self.wall_plane[key] = (offset m, agreement, agreement on the footprint, pairs)."""
+        from . import depth
+        t0 = time.time()
+        self.wall_plane = {}
+        moved = 0
+        for key, views in self.cands.items():
+            b = self.blds[key[0]]
+            stacks = []
+            for v in views[: depth.MAX_VIEWS]:
+                p = self.scratch / f"{b.bid}_{key[1]}_{v.image_id}_sweep.npz"
+                if p.exists():
+                    z = np.load(p)
+                    stacks.append((z["g"], z["m"]))
+            scores, pairs = depth.agreement(stacks)
+            if scores is None:
+                self.wall_plane[key] = (0.0, None, None, 0)
+                continue
+            off, agree, base = depth.choose(scores)
+            moved += off != 0.0
+            self.wall_plane[key] = (off, agree, base, pairs)
+        log.info("planes: %d walls with agreeing views measured, %d moved off their footprint (%.1f s)",
+                 sum(1 for v in self.wall_plane.values() if v[1] is not None), moved, time.time() - t0)
+
+    def _eave_deltas(self, seen_h):
+        """Per building (index): how much its eave should move (m) to match the photos' roof line: the median over its
+        walls' views of (height seen - height drawn), for a flat-roofed building standing on the ground (a pitched
+        roof's ridge is not its eave), measured in MIN_HEIGHT_VIEWS views or more, when it is off by EAVE_MIN_M or
+        more; the building never under EAVE_FLOOR_M. The server applies it before it builds the building (facades.py),
+        so the building takes its real height and the photos fit it."""
+        per_b = defaultdict(list)
+        for (bi, wi), hs in seen_h.items():
+            b = self.blds[bi]
+            w = b.walls[[x.index for x in b.walls].index(wi)]
+            per_b[bi] += [h - w.height for h in hs]
+        out = {}
+        for bi, ds in per_b.items():
+            b = self.blds[bi]
+            if len(ds) < MIN_HEIGHT_VIEWS or b.meta.get("roof") != "flat" or b.meta.get("min_h", 0) > 0.5:
+                continue
+            d = float(np.median(ds))
+            if abs(d) >= EAVE_MIN_M and b.eave_z + d - b.base_z >= EAVE_FLOOR_M:
+                out[bi] = round(d, 2)
+        log.info("heights: %d buildings measured, %d corrected (median change %+.1f m)", len(per_b), len(out),
+                 float(np.median(list(out.values()))) if out else 0.0)
+        return out
 
     def _height_fix(self, dz_views):
         """Per image: the camera height's correction (m, subtracted from its z), the median ground-line offset of its
@@ -270,6 +339,11 @@ class Run:
                 if not views:
                     self.skip("wall", f"{b.bid}/w{key[1]}", "no_usable_pixels")
                     continue
+                # (the views laid on: the not too oblique ones, best first; an oblique view smears what it fills in)
+                keep = [k_ for k_, (v, _i) in enumerate(meta) if v.angle_deg <= self.cfg.compose_max_angle_deg] \
+                    or [0]
+                views = [views[k_] for k_ in keep]
+                meta = [meta[k_] for k_ in keep]
                 rgba, share, src, inp = compose.compose(views)
                 sky = [i.get("sky_top") for _v, i in meta if i.get("sky_top") is not None]
                 res = {"valid_share": round(share, 3), "inpainted": round(inp, 3), "texel_m": self.wall_texel[key],
@@ -279,9 +353,16 @@ class Run:
                                     "captured_at": self.cams[v.image_id].meta.get("captured_at")}
                                    for v, i in meta],
                        "sky_top": round(float(np.median(sky)), 3) if sky else None}
-                if share < self.cfg.min_valid_share:
-                    res["fallback"] = "low_valid_share"
-                    self.skip("wall", f"{b.bid}/w{key[1]}", "low_valid_share", share=round(share, 3))
+                plane = self.wall_plane.get(key, (0.0, None, None, 0))
+                res.update(plane_offset_m=plane[0], agreement=None if plane[1] is None else round(plane[1], 3),
+                           agreement_footprint=None if plane[2] is None else round(plane[2], 3), pairs=plane[3])
+                why = self._gate(meta, share, res)
+                if why:
+                    res["fallback"] = why
+                    self.skip("wall", f"{b.bid}/w{key[1]}", why, share=round(share, 3),
+                              best_angle=round(min(v.angle_deg for v, _i in meta), 1),
+                              best_texel=round(min(v.texel_m for v, _i in meta), 3), agreement=res["agreement"],
+                              sky_top=res["sky_top"])
                 else:
                     rgba_of[key] = rgba
                 self.results[key] = res
@@ -299,6 +380,24 @@ class Run:
                         self.results[key]["mean_rgb"] = [round(float(v) / 255, 4)
                                                          for v in rgba[..., :3][m].reshape(-1, 3).mean(0)]
         self._t("per_wall", t0)
+
+    def _gate(self, meta, share, res):
+        """Why a wall's texture is not good enough to show (None: it is): the quality gate (Phase 3). A wrong photo
+        wall looks worse than the procedural one, so a wall is shown only when well seen: a view not too oblique and
+        close enough, its views agreeing (where two or more could be compared), not drawn much taller than the real
+        building, enough of it seen."""
+        c = self.cfg
+        if share < c.min_valid_share:
+            return "low_valid_share"
+        if min(v.angle_deg for v, _i in meta) > c.gate_angle_deg:
+            return "too_oblique"
+        if min(v.texel_m for v, _i in meta) > c.gate_texel_m:
+            return "too_far"
+        if res.get("agreement") is not None and res.get("pairs", 0) >= 3 and res["agreement"] < c.gate_agreement:
+            return "views_disagree"
+        if res.get("sky_top") is not None and res["sky_top"] > c.gate_sky_top:
+            return "drawn_taller"
+        return None
 
     # --- 6 -----------------------------------------------------------------------------------------------------------
     def roofs(self):
@@ -332,7 +431,8 @@ class Run:
                 r = self.results.get((bi, w.index))
                 la, lo = self.A.to_ll(np.array([w.a[0], w.b[0]]), np.array([w.a[1], w.b[1]]))
                 walls.append({"index": w.index, "a_ll": [float(la[0]), float(lo[0])], "b_ll": [float(la[1]), float(lo[1])],
-                              "length_m": round(w.length, 3), "z0": round(w.z0, 3), "z1": round(w.z1, 3),
+                              "length_m": round(w.length, 3), "z0": round(w.z0, 3),
+                              "z1": round(w.z1 + getattr(self, "eave_delta", {}).get(bi, 0.0), 3),
                               **({"texture": Path(r["file"]).name} if r and r.get("file") else {}),
                               **({k: v for k, v in r.items() if k != "file"} if r else {})})
             d = self.cache / "buildings" / b.bid[1:3] / b.bid
@@ -351,6 +451,7 @@ class Run:
             rec = {"bid": b.bid, "engine": ENGINE_VERSION, "made_at": time.time(), "centroid_ll": b.centroid_ll,
                    "area_m2": round(area, 2), "base_z": b.base_z, "eave_z": b.eave_z, "meta": b.meta, "walls": walls,
                    "roof": roof, "imagery_version": self.imagery_version(bi),
+                   "eave_delta_m": getattr(self, "eave_delta", {}).get(bi),
                    "licence": "CC BY-SA 4.0 (walls: Mapillary contributors, listed per wall); roofs: USDA NAIP, "
                               "public domain"}
             tmp = d / "facade.json.tmp"
@@ -424,6 +525,31 @@ def ground_line_dz(lab, valid, wall, probe, texel):
     return float(np.median(zs))
 
 
+def wall_lines(lab, valid, zbot, ztop):
+    """(ground z, top z, columns of each) of a wall's labels rectified over [zbot, ztop] (row 0 at ztop): the base
+    as seen (the lowest building / wall label with ground under it) and the roof line (the highest with sky over it),
+    medians over the columns that show them; None where too few do (MIN_GROUND_COLS)."""
+    from .segment import GROUND, KEEP, SKY
+    H = lab.shape[0]
+    if H < 4:
+        return None, None, 0, 0
+    bld = np.isin(lab, KEEP) & valid
+    zrow = lambda r: ztop - (r + 0.5) * (ztop - zbot) / H
+    gz, tz = [], []
+    for j in np.nonzero(bld.any(0))[0]:
+        rows = np.nonzero(bld[:, j])[0]
+        rb, rt = int(rows.max()), int(rows.min())
+        below = lab[rb + 1:rb + 4, j]
+        if rb + 1 < H and len(below) and np.isin(below, GROUND).all():
+            gz.append(zrow(rb))
+        above = lab[max(0, rt - 3):rt, j]
+        if rt >= 3 and len(above) == 3 and (above == SKY).all():
+            tz.append(zrow(rt))
+    g = float(np.median(gz)) if len(gz) >= MIN_GROUND_COLS else None
+    t = float(np.median(tz)) if len(tz) >= MIN_GROUND_COLS else None
+    return g, t, len(gz), len(tz)
+
+
 def _measure_job(iid, path, keys):
     """Pass 1 of image iid: segment, refine the pose, measure the ground line on each candidate wall. Returns
     (iid, align info, (R, C) of the refined pose, [dz of each wall where measured])."""
@@ -444,34 +570,68 @@ def _measure_job(iid, path, keys):
         if Xs:
             cam, ainfo = align.refine(cam, np.concatenate(Xs), np.concatenate(ws), img, labels, np.concatenate(As))
             info["align"] = ainfo
-    dzs = []
+    dzs, heights = [], {}
     if labels is not None:
         from dataclasses import replace
         for bi, wi in keys:
             _b, w = _wall(bi, wi)
             texel = max(_G["texel"][(bi, wi)], 0.05)
-            wx = replace(w, z0=w.z0 - GROUND_PROBE_M)
+            up = max(TOP_PROBE_M, 0.6 * w.height)
+            wx = replace(w, z0=w.z0 - GROUND_PROBE_M, z1=w.z1 + up)
             mx, my, valid, W, H = rectify.wall_maps(cam, wx, texel, occ, bi)
             if valid.mean() < 0.1:
                 continue
             sx, sy = labels.shape[1] / img.shape[1], labels.shape[0] / img.shape[0]
             lab = cv2.remap(labels, mx * sx, my * sy, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
                             borderValue=255)
-            dz = ground_line_dz(lab, valid, w, GROUND_PROBE_M, texel)
-            if dz is not None:
-                dzs.append(dz)
+            gz, tz, _ng, _nt = wall_lines(lab, valid, wx.z0, wx.z1)
+            if gz is not None:
+                dzs.append(gz - w.z0)       # (the camera height's error: the base seen over the modelled one)
+                if tz is not None and tz < wx.z1 - 0.3 * up:     # (a roof line short of the probe's top: real)
+                    heights[(bi, wi)] = tz - gz     # (the wall's height as seen: camera height errors cancel)
     info["ground_dz"] = [round(d, 3) for d in dzs]
-    return iid, info, (cam.R, cam.C), dzs
+    info["heights"] = {f"{k[0]}/{k[1]}": round(v, 2) for k, v in heights.items()}
+    return iid, info, (cam.R, cam.C), dzs, heights
 
 
-def _rectify_job(iid, path, keys, pose, dz):
-    """Pass 2 of image iid: every candidate wall rectified with the refined pose, the camera dz lower."""
+def _sweep_job(iid, path, keys, pose, dz, eave=None):
+    """Pass 2 of image iid: each candidate wall on the shifted planes (depth.sweep), saved for the per-wall vote."""
+    from . import depth
+    occ = _G["occ"]
+    img, cam, labels = _load(iid, path)
+    if pose is not None:
+        cam = cam.with_pose(pose[0], np.asarray(pose[1]) - np.array([0.0, 0.0, dz]))
+    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    for bi, wi in keys:
+        b, w = _wall(bi, wi)
+        w = _with_eave(w, (eave or {}).get((bi, wi), 0.0))
+        g, m = depth.sweep(cam, gray, labels, w, occ, bi)
+        if m.mean() < 0.02:
+            continue
+        np.savez_compressed(Path(_G["scratch"]) / f"{b.bid}_{wi}_{iid}_sweep.npz", g=g, m=m)
+
+
+def _with_eave(w, d):
+    if not d:
+        return w
+    from dataclasses import replace
+    return replace(w, z1=w.z1 + d)
+
+
+def _rectify_job(iid, path, keys, pose, dz, offsets=None, eave=None):
+    """Pass 3 of image iid: every candidate wall rectified with the refined pose, the camera dz lower, on its plane
+    (offsets: (bi, wi) -> m along its normal, depth._planes; the texture still covers the server's wall)."""
+    from . import depth
     occ = _G["occ"]
     img, cam, labels = _load(iid, path)
     if pose is not None:
         cam = cam.with_pose(pose[0], np.asarray(pose[1]) - np.array([0.0, 0.0, dz]))
     for bi, wi in keys:
         b, w = _wall(bi, wi)
+        w = _with_eave(w, (eave or {}).get((bi, wi), 0.0))
+        off = (offsets or {}).get((bi, wi), 0.0)
+        if off:
+            w = depth.shifted(w, off)
         texel = _G["texel"][(bi, wi)]
         mx, my, valid, W, H = rectify.wall_maps(cam, w, texel, occ, bi)
         if valid.mean() < 0.05:

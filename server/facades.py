@@ -56,6 +56,7 @@ WALL_TOL_M = 0.2            # a triangle within this of a wall's plane is the wa
 WINDOW_OUT_M = 0.015        # ... and one standing out more than this is a window laid over it: dropped
 DOOR_TOL_M = 0.4            # a door model this close to a photo wall is its (drop_doors)
 RECHECK_DAYS = 30.0
+EAVE_FLOOR_M = 2.5          # a building's height after the photos' eave correction, at least (facade.json eave_delta_m)
 FAC_PREFIX = "bne_fac_"
 SEAM_TINT = 0.7             # how far the other walls of a building with photo walls are tinted toward the photos
 CREDIT_ID = "fac:mapillary"
@@ -307,6 +308,14 @@ class TileFacades:
 
     def _take(self, spec, ring, rec, items_px):
         sid = id(spec)
+        d = rec.get("eave_delta_m")
+        if d and spec.roof == "flat" and (spec.min_h or 0.0) <= 0.5 and spec.height:
+            # (the photos' roof line: the building drawn at its real height, before it is built; its floors follow)
+            h = max(EAVE_FLOOR_M, float(spec.height) + float(d))
+            spec.height = h
+            if spec.floor_h:
+                spec.floors = max(1, int(round(h / float(spec.floor_h))))
+            self.stats["heights"] = self.stats.get("heights", 0) + 1
         ws = []
         n = len(ring)
         for w in rec.get("walls", ()):
