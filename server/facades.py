@@ -534,13 +534,37 @@ class TileFacades:
         return C
 
 
+_said = [False]
+
+
+def _hello(cache_dir):
+    """Once per process: that photo facades are on, and what the cache holds (the log's first answer to "why none")."""
+    if _said[0]:
+        return
+    _said[0] = True
+    d = os.path.join(root(cache_dir), "index")
+    try:
+        n = len([f for f in os.listdir(d) if f.endswith(".json")])
+    except OSError:
+        n = 0
+    log.info("facades: on (pid %d); cache %s: %d cells indexed; budget %.0f MB; worker %s", os.getpid(),
+             root(cache_dir), n, VRAM_MB, "on" if WORKER_ON else "off")
+
+
 def tile(frame, x0, y0, items, cache_dir, far=False):
     """A TileFacades of the tile's items, or None when off or nothing applies (its pending cells are asked for)."""
     if not ON or not items or cache_dir is None:
+        if ON and cache_dir is None and not _said[0]:
+            _said[0] = True
+            log.warning("facades: on, but no cache folder reached the tile builder: none can be applied")
         return None
+    _hello(cache_dir)
     tf = TileFacades(frame, x0, y0, items, cache_dir, far=far)
-    if tf.stats["matched"]:
-        log.debug("facades: tile at %.0f, %.0f: %s", x0, y0, tf.stats)
+    if tf.stats["matched"] or tf.stats["pending_cells"]:
+        log.info("facades: %s tile at %.0f, %.0f: %d of %d buildings matched, %d photo walls, %d roofs, %d cells "
+                 "pending%s", "far" if far else "near", x0, y0, tf.stats["matched"], len(items), tf.stats["walls"],
+                 tf.stats["roofs"], tf.stats["pending_cells"],
+                 f", atlas {tf.stats['atlas'][0]}x{tf.stats['atlas'][1]}" if tf.active else "")
     return tf if tf.active else None
 
 
