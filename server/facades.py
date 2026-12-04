@@ -60,6 +60,11 @@ EAVE_FLOOR_M = 2.5          # a building's height after the photos' eave correct
 FAC_PREFIX = "bne_fac_"
 SEAM_TINT = 0.7             # how far the other walls of a building with photo walls are tinted toward the photos
 CREDIT_ID = "fac:mapillary"
+NIGHT_ON = os.environ.get("BNE_FACADE_NIGHT", "on").strip().lower() not in ("0", "off", "false", "no")
+NIGHT_LIT_SHARE = 0.45      # the share of a photo wall's windows lit at night
+NIGHT_TINTS = ((1.0, 0.82, 0.58), (1.0, 0.9, 0.72), (0.95, 0.95, 1.0), (1.0, 0.76, 0.5))
+GLASS_ROUGH = 0.12          # roughness of the windows' glass (smooth: it reflects the sky) ...
+WALL_ROUGH = 0.85           # ... and of the rest of a photo wall
 # rough linear colours of the wall materials' textures (the seam tint's base; vertex colours multiply them)
 WALL_ALBEDO = {"siding": 0.86, "stucco": 0.84, "facade": 0.8, "brick": 0.42, "panel": 0.8, "metalwall": 0.63,
                "stone": 0.66, "shop": 0.52, "office": 0.5, "cinder": 0.7}
@@ -189,6 +194,26 @@ def _pack(sizes, width):
     return at, y + row
 
 
+def _components(m):
+    """(count, labels) of a boolean mask's 4-connected blobs (the server has no OpenCV)."""
+    lab = np.zeros(m.shape, np.int32)
+    n = 0
+    H, W = m.shape
+    for y0, x0 in zip(*np.nonzero(m)):
+        if lab[y0, x0]:
+            continue
+        n += 1
+        stack = [(int(y0), int(x0))]
+        lab[y0, x0] = n
+        while stack:
+            y, x = stack.pop()
+            for yy, xx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                if 0 <= yy < H and 0 <= xx < W and m[yy, xx] and not lab[yy, xx]:
+                    lab[yy, xx] = n
+                    stack.append((yy, xx))
+    return n, lab
+
+
 def _pow2(n):
     return 1 << max(2, int(math.ceil(math.log2(max(n, 4)))))
 
@@ -207,6 +232,9 @@ class TileFacades:
         self.name = None
         self.pending = []
         self.photo_walls = []       # [(a, b)] tile frame: the photo walls (drop_doors)
+        self.win_px = {}            # texture key -> its window mask (the night and glass atlases)
+        self.night = None           # (h, w, 3) uint8: the windows' night glow, half the atlas's size
+        self.rough = None           # ... and the roughness (glass smooth)
         self.stats = {"buildings": len(items), "matched": 0, "walls": 0, "roofs": 0, "pending_cells": 0}
         if not ON or not items or cache_dir is None:
             return
@@ -333,6 +361,8 @@ class TileFacades:
                     ws.append((a, b, np.array([d[1], -d[0]]), L, float(w["z1"] - w["z0"]), key))
                     self.photo_walls.append((a, b))
                     items_px[key] = os.path.join(rec["_dir"], w["texture"])
+                    if w.get("win_mask") and os.path.exists(os.path.join(rec["_dir"], w["win_mask"])):
+                        self.win_px[key] = os.path.join(rec["_dir"], w["win_mask"])
                     break
         roof = rec.get("roof")
         if roof and roof.get("corners_ll") and os.path.exists(os.path.join(rec["_dir"], roof["texture"])):
@@ -373,6 +403,8 @@ class TileFacades:
         if not total:
             return
         budget = tile_budget_px(self.far)
+        if NIGHT_ON and self.win_px:        # (the night and roughness atlases: a quarter of its texels each)
+            budget /= 1.5
         s = min(1.0, math.sqrt(budget / total))
         while True:
             sizes = {k: (max(1, int(min(w * s, ITEM_MAX))) + 2 * ATLAS_PAD, max(1, int(min(h * s, ITEM_MAX))) + 2 * ATLAS_PAD)
@@ -394,6 +426,8 @@ class TileFacades:
             self.rects[k] = ((x + ATLAS_PAD) / width, (y + ATLAS_PAD) / H, (x + ATLAS_PAD + w) / width,
                              (y + ATLAS_PAD + h) / H)
         self.atlas = atlas
+        if NIGHT_ON and self.win_px:
+            self._night_rough(at, sizes, width, H)
         hsh = hashlib.sha1()
         for k in sorted(self.rects):
             hsh.update(k.encode())
@@ -426,25 +460,67 @@ class TileFacades:
             out.append(r)
         return out
 
+    def _night_rough(self, at, sizes, width, H):
+        """The windows' night glow and the roughness, at half the colour atlas's size, in its layout: each window lit
+        or not (NIGHT_LIT_SHARE, hashed per window), a warm tint of its own; glass GLASS_ROUGH, the rest WALL_ROUGH."""
+        from PIL import Image
+        h2, w2 = max(4, H // 2), max(4, width // 2)
+        night = np.zeros((h2, w2, 3), np.uint8)
+        rough = np.full((h2, w2, 3), int(WALL_ROUGH * 255), np.uint8)
+        for k, (x, y) in at.items():
+            p = self.win_px.get(k)
+            if p is None:
+                continue
+            w, h = sizes[k][0] - 2 * ATLAS_PAD, sizes[k][1] - 2 * ATLAS_PAD
+            x2, y2, ww, hh = (x + ATLAS_PAD) // 2, (y + ATLAS_PAD) // 2, max(1, w // 2), max(1, h // 2)
+            ww, hh = min(ww, w2 - x2), min(hh, h2 - y2)
+            if ww <= 0 or hh <= 0:
+                continue
+            with Image.open(p) as im:
+                m = np.asarray(im.convert("L").resize((ww, hh), Image.NEAREST)) > 127
+            rough[y2:y2 + hh, x2:x2 + ww][m] = int(GLASS_ROUGH * 255)
+            # (each window its own: the mask's blobs, lit or not by a hash of the wall and the blob's place)
+            n, lab = _components(m)
+            for i in range(1, n + 1):
+                sel = lab == i
+                ys, xs = np.nonzero(sel)
+                hv = int(hashlib.sha1(f"{k}:{int(xs.min()) * 7 + int(ys.min())}".encode()).hexdigest()[:8], 16)
+                if (hv % 1000) / 1000.0 >= NIGHT_LIT_SHARE:
+                    continue
+                tint = NIGHT_TINTS[hv % len(NIGHT_TINTS)]
+                level = 0.55 + 0.45 * ((hv >> 10) % 100) / 100.0
+                night[y2:y2 + hh, x2:x2 + ww][sel] = (np.asarray(tint) * level * 255).astype(np.uint8)
+        self.night, self.rough = night, rough
+
     @property
     def active(self):
         return self.name is not None
 
     def material(self, vfs_dir):
-        """The tile JSON's facadeMat: the Material's name and its texture (the mod's facademat.lua)."""
-        return {"name": self.name, "texture": f"{vfs_dir}/{self.name}.dds", "credit": CREDIT_ID}
+        """The tile JSON's facadeMat: the Material's name, its texture and, with windows, its night glow and roughness
+        (the mod's facademat.lua). "files" repeats those as "texture" entries: the revisit cache keeps the files a
+        tile's JSON names that way (revisit.SHAPE_RE)."""
+        out = {"name": self.name, "texture": f"{vfs_dir}/{self.name}.dds", "credit": CREDIT_ID}
+        if self.night is not None:
+            out["emissive"] = f"{vfs_dir}/{self.name}_e.dds"
+            out["roughness"] = f"{vfs_dir}/{self.name}_r.dds"
+            out["files"] = [{"texture": out["emissive"]}, {"texture": out["roughness"]}]
+        return out
 
     def write(self, out_dir):
         """The atlas as <name>.dds in out_dir (once: a content name)."""
         import imagery
         import staging
         p = os.path.join(out_dir, f"{self.name}.dds")
-        if not os.path.exists(p):
-            data = imagery.encode_dds(self.atlas)
-            tmp = staging.tmp_for(p)
+        for path, img in ((p, self.atlas), (os.path.join(out_dir, f"{self.name}_e.dds"), self.night),
+                          (os.path.join(out_dir, f"{self.name}_r.dds"), self.rough)):
+            if img is None or os.path.exists(path):
+                continue
+            data = imagery.encode_dds(img)
+            tmp = staging.tmp_for(path)
             with open(tmp, "wb") as f:
                 f.write(data)
-            staging.replace(tmp, p)
+            staging.replace(tmp, path)
         return p
 
     # --- the mesh ----------------------------------------------------------------------------------------------------

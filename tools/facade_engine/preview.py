@@ -35,7 +35,7 @@ FLAG = {"no_imagery_in_range": (1.0, 0.55, 0.0), "no_usable_view": (1.0, 0.25, 0
         "low_valid_share": (0.85, 0.2, 0.85), "no_usable_pixels": (0.85, 0.2, 0.85), "too_short": None,
         # (the quality gate's: seen, but not well enough to show; pipeline._gate)
         "too_oblique": (1.0, 0.25, 0.25), "too_far": (1.0, 0.25, 0.25), "views_disagree": (1.0, 0.25, 0.25),
-        "drawn_taller": (1.0, 0.25, 0.25)}
+        "drawn_taller": (1.0, 0.25, 0.25), "blurry": (0.85, 0.2, 0.85)}
 
 
 def _albedo(name):

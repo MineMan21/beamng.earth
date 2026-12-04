@@ -151,6 +151,30 @@ class FacadesTest(unittest.TestCase):
         facades.tile(self.frame, self.x0, self.y0, [item], self.cache)
         self.assertAlmostEqual(float(item[0].height), max(facades.EAVE_FLOOR_M, h0 - 1.2))
 
+    def test_windows_make_night_and_glass_atlases(self):
+        from PIL import Image
+        item = _house(self.frame)
+        _write_cache(facades.root(self.cache), self.frame, item, self.x0, self.y0)
+        d = os.path.join(facades.root(self.cache), "buildings", "te", "btest")
+        m = np.zeros((80, 240), np.uint8)
+        m[20:50, 30:60] = 255
+        m[20:50, 150:180] = 255
+        Image.fromarray(m).save(os.path.join(d, "wall_0_win.png"))
+        p = os.path.join(d, "facade.json")
+        rec = json.load(open(p))
+        rec["walls"][0]["win_mask"] = "wall_0_win.png"
+        json.dump(rec, open(p, "w"))
+        tf = facades.tile(self.frame, self.x0, self.y0, [item], self.cache)
+        self.assertIsNotNone(tf.night)
+        self.assertTrue((tf.rough == int(facades.GLASS_ROUGH * 255)).any(), "glass is smooth")
+        fm = tf.material("/v")
+        self.assertEqual(fm["emissive"], f"/v/{tf.name}_e.dds")
+        self.assertEqual([f["texture"] for f in fm["files"]], [fm["emissive"], fm["roughness"]])
+        out_dir = os.path.join(self.cache, "out")
+        os.makedirs(out_dir)
+        tf.write(out_dir)
+        self.assertEqual(sorted(os.listdir(out_dir)), sorted([f"{tf.name}.dds", f"{tf.name}_e.dds", f"{tf.name}_r.dds"]))
+
     def test_build_parts_joins_tile_buildings(self):
         item = _house(self.frame)
         _write_cache(facades.root(self.cache), self.frame, item, self.x0, self.y0)

@@ -55,41 +55,223 @@ def _gains(base, base_a, img, img_a):
     return np.clip(g, *GAIN_CLIP).astype(np.float32)
 
 
-def compose(views):
-    """views: [(rgb uint8 (H, W, 3), usable mask (H, W) bool)] best first. Returns (rgba uint8, valid_share,
-    sources: index of the view each texel came from (-1 none), inpainted share)."""
+DENSITY_POWER = 4.0             # a view's weight grows with its texel density to this power (the sharpest wins)
+REGION_PX = 40.0                # ... smoothed over this many texels: each region one photo
+RANK_LEAN = 0.6                 # ... and each rank down the scores this much less (a clearly sharper view still wins)
+SEAM_PX = 2.5                   # the seams between two regions' photos softened over this
+
+
+def encode_density(d):
+    """Source pixels per texel (linear) as uint8 (64 + 32 log2): 1/4 .. 128 px."""
+    return np.clip(np.round(64 + 32 * np.log2(np.maximum(d, 1e-3))), 0, 255).astype(np.uint8)
+
+
+def decode_density(u8):
+    return np.exp2((u8.astype(np.float32) - 64) / 32)
+
+
+def density_map(mapx, mapy, valid):
+    """Per texel: how many source pixels (linear) it takes from the image (sqrt of the map's Jacobian's area)."""
+    gx_x, gx_y = np.gradient(mapx.astype(np.float32), axis=1), np.gradient(mapx.astype(np.float32), axis=0)
+    gy_x, gy_y = np.gradient(mapy.astype(np.float32), axis=1), np.gradient(mapy.astype(np.float32), axis=0)
+    d = np.sqrt(np.abs(gx_x * gy_y - gx_y * gy_x))
+    d[~valid] = 0
+    return d
+
+
+def refine_mask(rgb, mask, r=6, eps=1e-3):
+    """The facade mask snapped to the image's own edges: a guided filter (He et al. 2010) of the mask with the image's
+    grey as its guide, thresholded at a half. The segmentation's labels come at a quarter of its input's resolution,
+    upsampled: blocks of up to 8 source pixels at the mask's edges (the user's drive, 2026-12-03: blocky patches)."""
+    if not mask.any() or mask.all():
+        return mask
+    I = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    p = mask.astype(np.float32)
+    k = (2 * r + 1, 2 * r + 1)
+    mI, mp = cv2.blur(I, k), cv2.blur(p, k)
+    cov = cv2.blur(I * p, k) - mI * mp
+    var = cv2.blur(I * I, k) - mI * mI
+    a = cov / (var + eps)
+    b = mp - a * mI
+    q = cv2.blur(a, k) * I + cv2.blur(b, k)
+    out = q > 0.5
+    # (never wider than the segmentation by more than r: a guide's edge far off is not the mask's)
+    near = cv2.dilate(mask.astype(np.uint8), np.ones(k, np.uint8)).astype(bool)
+    return out & near
+
+
+def compose(views, texel_m=0.05):
+    """views: [(rgb uint8 (H, W, 3), usable mask (H, W) bool[, density (H, W) float])] best first. Every view's colours
+    matched to the best one's where they overlap (per-channel gains), then blended texel by texel with weights that
+    grow with its feathered mask and its texel density to DENSITY_POWER: each part of a wall comes from the view that
+    sees it sharpest (a long wall's near end from one photo, its far end from another), not one view laid over all.
+    Returns (rgba uint8, valid_share, sources: index of the view with the most weight (-1 none), filled share)."""
     H, W = views[0][0].shape[:2]
-    acc = np.zeros((H, W, 3), np.float32)
-    a_acc = np.zeros((H, W), np.float32)
-    src = np.full((H, W), -1, np.int16)
-    for k, (rgb, m) in enumerate(views):
+    imgs, ws, masks = [], [], []
+    ref, ref_a = None, None
+    for k, v in enumerate(views):
+        rgb, m = v[0], v[1]
+        dens = v[2] if len(v) > 2 and v[2] is not None else np.ones((H, W), np.float32)
         if not m.any():
             continue
         a = _feather(m)
         img = rgb.astype(np.float32)
-        if k > 0:
-            img = np.clip(img * _gains(acc / np.maximum(a_acc, 1e-6)[..., None], a_acc, img, a), 0, 255)
-        w = a * (1 - a_acc)
-        acc += img * w[..., None]
-        src[(w > 0.25) & (src < 0)] = k
-        a_acc += w
-    out = acc / np.maximum(a_acc, 1e-6)[..., None]
-    valid = a_acc > 0.5
+        if ref is None:
+            ref, ref_a = img, a
+        else:
+            img = np.clip(img * _gains(ref, ref_a, img, a), 0, 255)
+        # (a region's photo: the sharpest there, smoothed over REGION_PX so the choice is a region's, not a texel's,
+        # leaning to the best scored one (RANK_LEAN a rank): texel-wise blending doubled what two photos placed a
+        # few centimetres apart, the user's drive 2026-12-03 follow-up: "Mon Amie" written twice)
+        w = (m.astype(np.float32) * np.power(np.maximum(dens, 1e-3), DENSITY_POWER)) * (RANK_LEAN ** k)
+        w = cv2.GaussianBlur(w, (0, 0), REGION_PX)
+        imgs.append(img)
+        ws.append(np.where(m, w, 0.0))
+        masks.append((m, a))
+    if not imgs:
+        return np.zeros((H, W, 4), np.uint8), 0.0, np.full((H, W), -1, np.int16), 0.0
+    W_ = np.stack(ws)
+    win = np.argmax(W_, 0)
+    anyv = W_.max(0) > 0
+    # (each view over the region it won, its edge softened over SEAM_PX, only where it sees the facade)
+    alphas = [cv2.GaussianBlur(((win == k) & anyv).astype(np.float32), (0, 0), SEAM_PX) * (m_a[1] > 0)
+              for k, m_a in enumerate(masks)]
+    asum = np.sum(alphas, 0)
+    out = np.sum([i * al[..., None] for i, al in zip(imgs, alphas)], 0) / np.maximum(asum, 1e-6)[..., None]
+    cover = np.max([_feather(v[1]) for v in views if v[1].any()], 0)
+    valid = cover > 0.5
+    src = np.where(valid, win, -1).astype(np.int16)
     share = float(valid.mean())
-    hole = ~valid
-    inpainted = 0.0
+    filled = 0.0
+    if not valid.all():
+        out, filled = fill_holes(out, valid, texel_m)
+    out = delight(out, valid, texel_m)
+    rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (valid * 255).astype(np.uint8)])
+    return rgba, share, src, filled
+
+
+def _period(profile, lo, hi):
+    """The strongest repeat of a 1-D profile between lo and hi samples (its normalized autocorrelation's peak), or
+    (None, 0)."""
+    x = profile - profile.mean()
+    n = len(x)
+    if n < 2 * lo + 4 or not np.any(x):
+        return None, 0.0
+    f = np.fft.rfft(x, 2 * n)
+    ac = np.fft.irfft(f * np.conj(f))[:n]
+    ac = ac / max(ac[0], 1e-9)
+    hi = min(hi, n // 2)
+    if hi <= lo:
+        return None, 0.0
+    k = int(np.argmax(ac[lo:hi])) + lo
+    return k, float(ac[k])
+
+
+def fill_holes(img, valid, texel_m=0.05):
+    """img's invalid texels filled, best first: from the same facade one or more of its repeats away (window bays
+    along a floor, floors up a wall: the autocorrelation of its edges, PERIOD_MIN_CORR), then small holes inpainted
+    (OpenCV Telea), the rest pull-push (the wall's own colours, smooth). Returns (img, the share filled)."""
+    out = img.copy()
+    have = valid.copy()
+    H, W = valid.shape
+    g = cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0)) * valid
+    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1)) * valid
+    t = max(texel_m, 1e-3)
+    # (window bays along a floor: 1.2-12 m; floors up a wall: 2.5-6 m)
+    for axis, prof, size, lo, hi in ((1, gx.sum(0) / np.maximum(valid.sum(0), 1), W, 1.2 / t, 12.0 / t),
+                                     (0, gy.sum(1) / np.maximum(valid.sum(1), 1), H, 2.5 / t, 6.0 / t)):
+        p, c = _period(prof, max(4, int(lo)), int(hi) + 1)
+        if p is None or c < PERIOD_MIN_CORR:
+            continue
+        # (only the holes narrower than PERIOD_MAX_GAP repeats along this axis: wider ones copied a misfit stripe)
+        hole_ = (~have).astype(np.uint8)
+        run = cv2.distanceTransform(hole_, cv2.DIST_L1, 3) if axis == 1 else cv2.distanceTransform(hole_, cv2.DIST_L1, 3)
+        narrow = run <= PERIOD_MAX_GAP * p / 2
+        for kk in (1, -1, 2, -2):
+            sh = kk * p
+            if abs(sh) >= size:
+                continue
+            src = np.roll(out, sh, axis=axis)
+            src_ok = np.roll(have, sh, axis=axis)
+            # (no wrap-around: the rolled-in edge is not the facade's)
+            if axis == 1:
+                if sh > 0:
+                    src_ok[:, :sh] = False
+                else:
+                    src_ok[:, sh:] = False
+            else:
+                if sh > 0:
+                    src_ok[:sh] = False
+                else:
+                    src_ok[sh:] = False
+            take = ~have & src_ok & narrow
+            if take.any():
+                out[take] = src[take]
+                have |= take
+        if have.all():
+            break
+    hole = ~have
     if hole.any() and hole.mean() <= INPAINT_MAX_SHARE:
         n, lab, stats, _ = cv2.connectedComponentsWithStats(hole.astype(np.uint8), 8)
-        big = stats[1:, cv2.CC_STAT_AREA].max() / hole.size if n > 1 else 0
-        if big <= INPAINT_MAX_BLOB:
-            img8 = np.clip(out, 0, 255).astype(np.uint8)
-            out = cv2.inpaint(img8, hole.astype(np.uint8) * 255, 5, cv2.INPAINT_TELEA).astype(np.float32)
-            inpainted = float(hole.mean())
-            valid = np.ones_like(valid)
-    if not valid.all() and valid.any():
-        out = pull_push(out, valid)             # (holes left: the wall's own colours, smoothly; alpha keeps them)
-    rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (valid * 255).astype(np.uint8)])
-    return rgba, share, src, inpainted
+        small = np.zeros_like(hole)
+        for i in range(1, n):
+            if stats[i, cv2.CC_STAT_AREA] / hole.size <= INPAINT_MAX_BLOB:
+                small |= lab == i
+        if small.any():
+            out = cv2.inpaint(np.clip(out, 0, 255).astype(np.uint8), small.astype(np.uint8) * 255, 5,
+                              cv2.INPAINT_TELEA).astype(np.float32)
+            have |= small
+    if not have.all() and have.any():
+        out = pull_push(out, have)
+    # (the seams of what was filled softened a little)
+    seam = cv2.dilate((~valid).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & \
+        cv2.dilate(valid.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    if seam.any():
+        bl = cv2.GaussianBlur(out, (0, 0), 1.2)
+        out[seam] = bl[seam]
+    return out, float((~valid).mean())
+
+
+PERIOD_MIN_CORR = 0.5
+PERIOD_MAX_GAP = 1.5           # a hole wider than this many repeats is not filled by copying
+
+
+DELIGHT_SIGMA_M = 1.5           # the lighting's scale: smoother than a window, rougher than a whole wall
+DELIGHT_STRENGTH = 0.4
+DELIGHT_CLIP = (0.65, 1.7)
+
+
+def delight(img, valid, texel_m=None):
+    """Large-scale light taken out of a facade: its luminance divided by its own low-pass (over the valid texels,
+    normalized convolution) toward the wall's median, DELIGHT_STRENGTH of the way: tree shadows, a sunlit end and a
+    shaded one even out; windows, bricks and paint edges (smaller than DELIGHT_SIGMA_M) stay. The game lights the
+    wall itself."""
+    if not valid.any():
+        return img
+    lum = img.astype(np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    texel = texel_m or 0.05
+    sig = max(2.0, DELIGHT_SIGMA_M / texel)
+    v = valid.astype(np.float32)
+    low = cv2.GaussianBlur(lum * v, (0, 0), sig) / np.maximum(cv2.GaussianBlur(v, (0, 0), sig), 1e-3)
+    target = float(np.median(lum[valid]))
+    gain = np.clip((target / np.maximum(low, 1.0)) ** DELIGHT_STRENGTH, *DELIGHT_CLIP)
+    return np.clip(img * gain[..., None], 0, 255)
+
+
+def detail(rgba, texel_m):
+    """A wall texture's fine detail, comparable across texel sizes: the mean absolute high-pass (about 10 cm) of its
+    seen texels, resampled to 2.5 cm. Plain walls and blurred or filled ones score low (pipeline._gate: low detail
+    and little seen is a smear)."""
+    a = rgba[..., 3] > 127 if rgba.shape[2] == 4 else np.ones(rgba.shape[:2], bool)
+    if not a.any():
+        return 0.0
+    g = cv2.cvtColor(np.ascontiguousarray(rgba[..., :3]), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    s = max(texel_m, 1e-3) / 0.025
+    g2 = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_LINEAR)
+    a2 = cv2.resize(a.astype(np.uint8), (g2.shape[1], g2.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+    hp = g2 - cv2.GaussianBlur(g2, (0, 0), 4)
+    return float(np.abs(hp[a2]).mean()) if a2.any() else 0.0
 
 
 def pull_push(img, valid):

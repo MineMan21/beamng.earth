@@ -32,4 +32,18 @@ T.check(m.fields.colorMap == '/temp/beamngEarth/t/bne_fac_abc.dds', 'pointed at 
 T.check(not facademat.ensure(nil), 'nothing for no entry')
 T.check(not facademat.ensure({ texture = 'x' }), 'nothing without a name')
 
+-- a tile with windows: its night glow (dark by day) and its glass's roughness; registered with the night lights
+exists['/temp/beamngEarth/s/bne_fac_win.dds'] = true
+exists['/temp/beamngEarth/s/bne_fac_win_e.dds'] = true
+exists['/temp/beamngEarth/s/bne_fac_win_r.dds'] = true
+local nl = require('beamngEarth/nightlights')
+facademat.ensure({ name = 'bne_fac_win', texture = '/temp/beamngEarth/s/bne_fac_win.dds',
+                   emissive = '/temp/beamngEarth/s/bne_fac_win_e.dds', roughness = '/temp/beamngEarth/s/bne_fac_win_r.dds' })
+local w = scenetree.findObject('bne_fac_win')
+T.check(w.fields.emissiveMap == '/temp/beamngEarth/s/bne_fac_win_e.dds' and w.fields.emissiveFactor == '0 0 0',
+  'the night glow, dark by day')
+T.check(w.fields.roughnessMap == '/temp/beamngEarth/s/bne_fac_win_r.dds', 'the glass roughness')
+T.check(nl.MATERIALS.bne_fac_win ~= nil, 'registered with the night lights')
+T.check(w.fields.baseColorMap == '/temp/beamngEarth/s/bne_fac_win.dds', 'the PBR colour map too')
+
 T.done('test_facademat')

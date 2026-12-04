@@ -290,3 +290,66 @@ def test_wall_lines_ground_and_roof():
     assert abs(g - 100.55) < 0.06 and abs(t - 105.95) < 0.06
     lab[:] = 8                                              # trees everywhere: neither line
     assert wall_lines(lab, np.ones_like(lab, bool), 98.0, 110.0)[:2] == (None, None)
+
+
+# --- cleanup (Phase 3) ----------------------------------------------------------------------------------------------
+
+def test_refine_mask_snaps_to_the_image_edge():
+    from facade_engine.compose import refine_mask
+    rgb = np.full((60, 80, 3), 200, np.uint8)
+    rgb[:, 37:] = 30                                      # the real edge at column 37
+    blocky = np.zeros((60, 80), bool)
+    blocky[:, :40] = True                                 # a blocky mask 3 texels past it
+    out = refine_mask(rgb, blocky)
+    assert out[:, :35].all() and not out[:, 38:].any()
+
+
+def test_fill_holes_copies_the_facade_repeat():
+    from facade_engine.compose import fill_holes
+    img = np.full((40, 200, 3), 180.0, np.float32)
+    for c in range(10, 200, 25):                          # dark windows every 25 texels (1.25 m at 5 cm)
+        img[10:25, c:c + 10] = 40
+    valid = np.ones((40, 200), bool)
+    valid[5:30, 60:90] = False                            # a hole over a window
+    hole_truth = img.copy()
+    damaged = img.copy()
+    damaged[~valid] = 0
+    out, share = fill_holes(damaged, valid, 0.05)
+    assert np.abs(out[~valid] - hole_truth[~valid]).mean() < 15
+
+
+def test_compose_takes_the_sharper_view_per_region():
+    from facade_engine.compose import compose
+    a = np.full((60, 600, 3), 100, np.uint8)             # a 30 m wall at 5 cm
+    b = np.full((60, 600, 3), 200, np.uint8)
+    m = np.ones((60, 600), bool)
+    da = np.ones((60, 600), np.float32)
+    db = np.ones((60, 600), np.float32)
+    da[:, :300], db[:, 300:] = 4.0, 4.0                  # a is sharp on the left, b on the right
+    rgba, share, src, _ = compose([(a, m, da), (b, m, db)])
+    assert share == 1.0
+    assert (src[:, :200] == 0).all() and (src[:, 400:] == 1).all()
+
+
+def test_delight_evens_a_shadow():
+    from facade_engine.compose import delight
+    img = np.full((60, 200, 3), 160.0, np.float32)
+    img[:, :100] *= 0.5                                   # half the wall in shadow
+    out = delight(img, np.ones((60, 200), bool), 0.05)
+    left, right = out[:, :60].mean(), out[:, 140:].mean()
+    assert abs(left - right) < 0.7 * abs(80 - 160)      # (DELIGHT_STRENGTH: most of the way, not all)
+
+
+def test_windows_detect_dark_rectangles():
+    from facade_engine.windows import detect
+    t = 0.05
+    img = np.full((120, 300, 4), 255, np.uint8)
+    img[..., :3] = (190, 170, 150)                        # a plaster wall, 6 x 15 m
+    for x in range(20, 300, 60):                          # five windows, 1.2 x 1.6 m, sills at 2 m
+        img[40:72, x:x + 24, :3] = (40, 45, 55)
+    img[110:, :, :3] = (60, 60, 60)                       # a dark plinth along the bottom: no window
+    img[5:8, 100:110, :3] = 20                            # a tiny dark spot: no window
+    mask, boxes = detect(img, t)
+    assert len(boxes) == 5
+    assert all(abs((x1 - x0) * t - 1.2) < 0.15 and abs((y1 - y0) * t - 1.6) < 0.15 for x0, y0, x1, y1 in boxes)
+    assert mask[115].max() == 0

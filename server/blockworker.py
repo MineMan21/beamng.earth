@@ -2055,9 +2055,9 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
             data = json.loads(f.read())
         fm = data.get("facadeMat")      # facade-engine (fork): the photo facades' atlas, named by content (facades.py)
-        if isinstance(fm, dict) and fm.get("texture"):
-            fname = fm["texture"].rsplit("/", 1)[-1]
-            if os.path.exists(os.path.join(tmpdir, fname)) and not os.path.exists(os.path.join(out_dir, fname)):
+        for key_ in ("texture", "emissive", "roughness") if isinstance(fm, dict) else ():
+            fname = (fm.get(key_) or "").rsplit("/", 1)[-1]
+            if fname and os.path.exists(os.path.join(tmpdir, fname)) and not os.path.exists(os.path.join(out_dir, fname)):
                 with open(os.path.join(tmpdir, fname), "rb") as fh:
                     _write_bytes(os.path.join(out_dir, fname), fh.read())
         files = roadsmod.shape_files(0, tile, None)

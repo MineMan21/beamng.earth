@@ -21,6 +21,7 @@ local warned = false
 
 local function setTexture(m, texture, seen)
   m:setField('colorMap', 0, texture)
+  m:setField('baseColorMap', 0, texture)    -- (the PBR materials' name for it; the legacy one above)
   m:setField('diffuseColor', 0, '1 1 1 1')
   if seen then
     pcall(function() m:flush() end)
@@ -46,6 +47,7 @@ function M.ensure(fm)
   m:setField('mapTo', 0, name)
   for _, f in ipairs(M.FIELDS) do m:setField(f[1], 0, f[2]) end
   if ok then setTexture(m, texture, false) else m:setField('diffuseColor', 0, M.FALLBACK_COLOR) end
+  M.extraMaps(m, name, fm)
   m.canSave = false
   m:registerObject(name)
   M.count = M.count + 1
@@ -54,6 +56,23 @@ function M.ensure(fm)
     log('W', 'beamngEarth', 'photo facades: ' .. M.count .. ' atlas Materials made this session')
   end
   return true
+end
+
+-- The windows' night glow and the glass's roughness (server facades.py: fm.emissive, fm.roughness), when the tile has
+-- them: the glow dark by day (emissiveFactor 0), turned on at night by nightlights.lua, which this registers it with.
+M.NIGHT_GLOW = { '1 1 1', 90 }
+function M.extraMaps(m, name, fm)
+  if type(fm.roughness) == 'string' and FS:fileExists(fm.roughness) then
+    pcall(function() m:setField('roughnessMap', 0, fm.roughness) end)
+  end
+  if type(fm.emissive) == 'string' and FS:fileExists(fm.emissive) then
+    pcall(function()
+      m:setField('emissiveMap', 0, fm.emissive)
+      m:setField('emissiveFactor', 0, '0 0 0')
+    end)
+    local ok, nl = pcall(require, 'beamngEarth/nightlights')
+    if ok and type(nl) == 'table' and type(nl.MATERIALS) == 'table' then nl.MATERIALS[name] = M.NIGHT_GLOW end
+  end
 end
 
 -- For tests.

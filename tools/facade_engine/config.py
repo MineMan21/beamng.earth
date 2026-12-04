@@ -56,8 +56,10 @@ class Settings:
     gate_sky_top: float = 0.8           # ... and its top band is not nearly all sky (drawn far taller than it is;
                                         #     a sky band over a facade fills with its own colours)
     compose_max_angle_deg: float = 60.0  # views more oblique than this are not laid on the texture
+    gate_detail: float = 3.5            # ... and it is not both this low on fine detail (compose.detail) ...
+    gate_detail_seen: float = 0.8       # ... and under this much seen: a smear of fill (plain walls are seen whole)
     min_wall_len_m: float = 2.0         # shorter walls are left procedural
-    min_valid_share: float = 0.55       # a wall's texture with less valid (unmasked, seen) area falls back
+    min_valid_share: float = 0.65       # a wall's texture with less valid (unmasked, seen) area falls back
     max_candidates: int = 6             # images rectified per wall (best scored first)
     thumb: int = 2048                   # Mapillary thumbnail width downloaded
     persp_fov_deg: float = 90.0         # a panorama's virtual view (debug crops only; walls are rectified directly)

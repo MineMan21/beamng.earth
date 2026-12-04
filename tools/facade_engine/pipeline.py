@@ -334,7 +334,9 @@ class Run:
                     m = im[..., 3] > 127
                     if m.mean() < 0.05:
                         continue
-                    views.append((rgb, m))
+                    dp = p.with_name(p.stem + "_d.png")
+                    dens = compose.decode_density(cv2.imread(str(dp), cv2.IMREAD_UNCHANGED)) if dp.exists() else None
+                    views.append((rgb, m, dens))
                     meta.append((v, info))
                 if not views:
                     self.skip("wall", f"{b.bid}/w{key[1]}", "no_usable_pixels")
@@ -344,7 +346,7 @@ class Run:
                     or [0]
                 views = [views[k_] for k_ in keep]
                 meta = [meta[k_] for k_ in keep]
-                rgba, share, src, inp = compose.compose(views)
+                rgba, share, src, inp = compose.compose(views, self.wall_texel[key])
                 sky = [i.get("sky_top") for _v, i in meta if i.get("sky_top") is not None]
                 res = {"valid_share": round(share, 3), "inpainted": round(inp, 3), "texel_m": self.wall_texel[key],
                        "sources": [{"image": v.image_id, "score": round(v.score, 3), "dist": round(v.dist, 1),
@@ -356,6 +358,7 @@ class Run:
                 plane = self.wall_plane.get(key, (0.0, None, None, 0))
                 res.update(plane_offset_m=plane[0], agreement=None if plane[1] is None else round(plane[1], 3),
                            agreement_footprint=None if plane[2] is None else round(plane[2], 3), pairs=plane[3])
+                res["detail"] = round(compose.detail(rgba, self.wall_texel[key]), 2)
                 why = self._gate(meta, share, res)
                 if why:
                     res["fallback"] = why
@@ -375,6 +378,12 @@ class Run:
                     p = d / f"wall_{key[1]}.webp"
                     cv2.imwrite(str(p), cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA), [cv2.IMWRITE_WEBP_QUALITY, 90])
                     self.results[key]["file"] = str(p)
+                    from . import windows
+                    win, boxes = windows.detect(rgba, self.wall_texel[key])
+                    if boxes:       # (night lights and glass: the server's emissive and roughness atlases)
+                        cv2.imwrite(str(d / f"wall_{key[1]}_win.png"), win)
+                        self.results[key]["windows"] = len(boxes)
+                        self.results[key]["win_mask"] = f"wall_{key[1]}_win.png"
                     m = rgba[..., 3] > 127
                     if m.any():     # (the server's seam tint: facades.py)
                         self.results[key]["mean_rgb"] = [round(float(v) / 255, 4)
@@ -397,6 +406,8 @@ class Run:
             return "views_disagree"
         if res.get("sky_top") is not None and res["sky_top"] > c.gate_sky_top:
             return "drawn_taller"
+        if res.get("detail") is not None and res["detail"] < c.gate_detail and share < c.gate_detail_seen:
+            return "blurry"
         return None
 
     # --- 6 -----------------------------------------------------------------------------------------------------------
@@ -637,10 +648,11 @@ def _rectify_job(iid, path, keys, pose, dz, offsets=None, eave=None):
         if valid.mean() < 0.05:
             continue
         rgb, ok, lab = rectify.rectify(img, mx, my, valid, labels)
-        m = compose.usable(ok, lab)
+        m = compose.refine_mask(rgb, compose.usable(ok, lab))
         out = np.dstack([cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), (m * 255).astype(np.uint8)])
         p = Path(_G["scratch"]) / f"{b.bid}_{wi}_{iid}.png"
         cv2.imwrite(str(p), out)
+        cv2.imwrite(str(p.with_name(p.stem + "_d.png")), compose.encode_density(compose.density_map(mx, my, ok)))
         p.with_suffix(".json").write_text(json.dumps({
             "usable": float(m.mean()), "seen": float(ok.mean()), "camera_dz": dz,
             "sky_top": compose.sky_share_top(lab, ok) if lab is not None else None}))
